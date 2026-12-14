@@ -1,0 +1,44 @@
+name: streaming
+
+services:
+  # ---------------------------------------------------------------------
+  # Android 12 running inside a container (no KVM needed — redroid runs the
+  # Android userspace directly on the host kernel via binder).
+  # ADB is published on loopback ONLY: never expose 5555 to the internet.
+  # ---------------------------------------------------------------------
+  redroid:
+    image: redroid/redroid:${REDROID_TAG:-12.0.0-latest}
+    container_name: redroid
+    privileged: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5555:5555"
+    volumes:
+      - ./data/redroid:/data
+    mem_limit: ${REDROID_MEM:-1800m}
+    command:
+      - androidboot.use_memfd=1
+      - androidboot.redroid_width=${REDROID_WIDTH:-720}
+      - androidboot.redroid_height=${REDROID_HEIGHT:-1280}
+      - androidboot.redroid_dpi=${REDROID_DPI:-240}
+      - androidboot.redroid_fps=${REDROID_FPS:-30}
+      - androidboot.redroid_gpu_mode=guest
+
+  # ---------------------------------------------------------------------
+  # ws-scrcpy-plus: scrcpy v5.0.1 device server + browser client.
+  # Streams H.264 (and optionally audio) over WebSocket, receives touch/
+  # keyboard back, launches apps on virtual displays via shareable links.
+  # Published on loopback ONLY; the launcher proxies it at /stream.
+  # ---------------------------------------------------------------------
+  ws-scrcpy:
+    image: ghcr.io/edoardopauletto/ws-scrcpy-plus:latest
+    container_name: ws-scrcpy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      ADB_CONNECT: redroid:5555
+      ADB_RECONNECT_INTERVAL: "15"
+      WS_SCRCPY_PATHNAME: /stream
+    depends_on:
+      - redroid

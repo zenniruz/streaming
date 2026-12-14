@@ -1,0 +1,154 @@
+'use strict';
+/**
+ * PocketDroid launcher — serves the web UI, exposes status/media APIs and
+ * reverse-proxies ws-scrcpy (video stream + WebSocket control) at /stream.
+ */
+const express = require('express');
+const multer = require('multer');
+const http = require('http');
+const path = require('path');
+const fs = require('fs');
+const config = require('./lib/config');
+const apps = require('./lib/apps');
+const status = require('./lib/status');
+const media = require('./lib/media');
+const { streamMiddleware, handleUpgrade } = require('./lib/wsProxy');
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json());
+
+// ---- optional shared secret (ACCESS_TOKEN env; default off) ---------------
+if (config.accessToken) {
+  app.use((req, res, next) => {
+    const token =
+      req.query.token ||
+      (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith('token='))?.slice(6);
+    if (token === config.accessToken) {
+      if (req.query.token) res.cookie('token', token, { httpOnly: true, sameSite: 'lax' });
+      return next();
+    }
+    res.status(401).send('Missing or wrong ?token=… (see README → ACCESS_TOKEN)');
+  });
+}
+
+// ---- ws-scrcpy pass-through (HTTP + WebSocket) ----------------------------
+app.use(streamMiddleware);
+
+// ---- APIs -----------------------------------------------------------------
+app.get('/api/status', async (req, res) => {
+  try {
+    res.json(await status.getStatus());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/apps', async (req, res) => {
+  try {
+    const st = await status.getStatus();
+    const deviceId = st.android.deviceId;
+    res.json(
+      apps.map((a) => ({
+        ...a,
+        installed: st.apps[a.id],
+        streamUrl: deviceId ? `/stream/${encodeURIComponent(deviceId)}/${a.pkg}` : null,
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---- media uploads --------------------------------------------------------
+media.ensureDirs();
+
+const videoUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, path.join(media.MEDIA_DIR, 'video')),
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase() || '.mp4';
+      cb(null, `${Date.now()}${ext}`);
+    },
+  }),
+  limits: { fileSize: 512 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = /mp4|webm|mkv|mov|avi|jpeg|png/.test(file.mimetype) || /\.(mp4|webm|mkv|mov|avi)$/i.test(file.originalname);
+    cb(ok ? null : new Error('unsupported file type'), ok);
+  },
+});
+
+const voiceUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, path.join(media.MEDIA_DIR, 'voice')),
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase() || '.webm';
+      cb(null, `${Date.now()}${ext}`);
+    },
+  }),
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
+
+app.get('/api/media', (req, res) => res.json(media.getStatus()));
+
+app.post('/api/media/video', (req, res) => {
+  videoUpload.single('file')(req, res, (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+    if (!req.file) return res.status(400).json({ error: 'no file' });
+    res.json({ ok: true, file: req.file.filename, status: media.getStatus() });
+  });
+});
+
+app.post('/api/media/video/feed', (req, res) => {
+  try {
+    const r = media.startVideoFeed(req.body.file);
+    res.json({ ok: true, ...r, status: media.getStatus() });
+  } catch (err) {
+    res.status(400).json({ error: err.message, status: media.getStatus() });
+  }
+});
+
+app.post('/api/media/video/stop', (req, res) => {
+  media.stopVideoFeed();
+  res.json({ ok: true, status: media.getStatus() });
+});
+
+app.post('/api/media/voice', (req, res) => {
+  voiceUpload.single('file')(req, res, (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+    if (!req.file) return res.status(400).json({ error: 'no file' });
+    res.json({ ok: true, file: req.file.filename, status: media.getStatus() });
+  });
+});
+
+app.post('/api/media/voice/play', (req, res) => {
+  try {
+    const r = media.startVoicePlayback(req.body.file);
+    res.json({ ok: true, ...r, status: media.getStatus() });
+  } catch (err) {
+    res.status(400).json({ error: err.message, status: media.getStatus() });
+  }
+});
+
+app.post('/api/media/voice/stop', (req, res) => {
+  media.stopVoicePlayback();
+  res.json({ ok: true, status: media.getStatus() });
+});
+
+// ---- static UI ------------------------------------------------------------
+app.use('/media-files', express.static(config.paths.media, { maxAge: '1h' }));
+app.use(express.static(config.paths.public, { index: 'index.html', maxAge: '5m' }));
+app.get('*', (req, res) => {
+  res.sendFile(path.join(config.paths.public, 'index.html'));
+});
+
+// ---- boot -----------------------------------------------------------------
+const server = http.createServer(app);
+server.on('upgrade', handleUpgrade);
+
+server.listen(config.port, '0.0.0.0', () => {
+  console.log(`[pocketdroid] launcher on http://0.0.0.0:${config.port}`);
+  console.log(`[pocketdroid] streaming proxy -> ${config.streamUpstream}/stream/`);
+  if (config.accessToken) console.log('[pocketdroid] ACCESS_TOKEN is set (auth enabled)');
+  else console.log('[pocketdroid] no auth (personal lab) — keep port 3000 behind a firewall/VPN');
+});

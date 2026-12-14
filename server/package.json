@@ -1,0 +1,17 @@
+{
+  "name": "pocketdroid-launcher",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Launcher web app + stream proxy for redroid (WhatsApp / Telegram / Zangi in a browser)",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^2.0.1"
+  }
+}

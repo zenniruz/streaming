@@ -1,0 +1,19 @@
+# Runtime data (Android data partition, media uploads, logs, pid)
+data/*
+!data/.gitkeep
+
+# Downloaded APKs (large binaries, re-downloadable)
+apks/*
+!apks/.gitkeep
+
+# Node
+server/node_modules/
+npm-debug.log*
+
+# Local env overrides
+.env
+*.local.env
+
+# OS noise
+.DS_Store
+*.swp

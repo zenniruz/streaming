@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d10" />
+  <title>PocketDroid — personal Android in your browser</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='24' fill='%2312b886'/><rect x='30' y='18' width='40' height='64' rx='8' fill='%230b0d10'/><circle cx='50' cy='72' r='3' fill='%2312b886'/></svg>" />
+</head>
+<body>
+
+  <!-- ======================= HOME ======================= -->
+  <div id="home" class="view">
+    <header class="topbar">
+      <div class="brand">
+        <svg viewBox="0 0 100 100" class="brand-logo" aria-hidden="true">
+          <rect width="100" height="100" rx="24" fill="#12b886"/>
+          <rect x="30" y="18" width="40" height="64" rx="8" fill="#0b0d10"/>
+          <circle cx="50" cy="72" r="3" fill="#12b886"/>
+        </svg>
+        <div class="brand-text">
+          <strong>PocketDroid</strong>
+          <span>personal Android, in your browser</span>
+        </div>
+      </div>
+      <div class="status-pill" id="statusPill" data-state="init">connecting…</div>
+    </header>
+
+    <main class="container">
+      <section class="cards" id="cards" aria-label="Apps">
+        <!-- cards are rendered by app.js -->
+      </section>
+
+      <section class="studio">
+        <div class="section-head">
+          <h2>Media Studio</h2>
+          <span class="chip chip-warn" id="halChip">Phase 2: Android HAL</span>
+        </div>
+        <p class="muted">
+          Prepare the media for your calls <em>before</em> you call — upload a video and record your voice here.
+          The host-side pipeline feeds a virtual camera device (<code>/dev/video0</code>) with your upload.
+        </p>
+
+        <div class="studio-grid">
+          <!-- VIDEO -->
+          <div class="panel">
+            <h3>🎬 Video feed</h3>
+            <div class="drop" id="videoDrop" tabindex="0">
+              <input type="file" id="videoInput" accept="video/*,.mp4,.webm,.mkv,.mov" hidden />
+              <div class="drop-inner">
+                <div class="drop-icon">⬆</div>
+                <div><strong>Upload a video</strong><br/><span class="muted">mp4 / webm / mov — up to 512 MB</span></div>
+              </div>
+            </div>
+            <div class="progress" id="videoProgress" hidden><div></div></div>
+            <ul class="filelist" id="videoList"></ul>
+            <div class="feed-controls">
+              <button class="btn btn-primary" id="feedStartBtn" disabled>▶ Feed to virtual camera</button>
+              <button class="btn" id="feedStopBtn" disabled>■ Stop</button>
+            </div>
+            <div class="mini-status" id="videoStatus">—</div>
+          </div>
+
+          <!-- VOICE -->
+          <div class="panel">
+            <h3>🎙 Voice recording</h3>
+            <div class="recorder">
+              <button class="btn btn-rec" id="recBtn"><span class="rec-dot"></span><span id="recLabel">Start recording</span></button>
+              <div class="rec-timer" id="recTimer">00:00</div>
+            </div>
+            <ul class="filelist" id="voiceList"></ul>
+            <div class="mini-status" id="voiceStatus">—</div>
+            <p class="muted small">
+              Recordings stay on your server (<code>data/media/voice</code>).
+              Play them on the host loopback to verify — feeding them into the
+              Android microphone is Phase 2 (no mic HAL in stock redroid yet).
+            </p>
+          </div>
+        </div>
+
+        <div class="honesty" id="honesty">
+          <strong>How call media works today.</strong>
+          Stock redroid ships <em>no camera HAL and no microphone HAL</em>
+          (upstream issues <a href="https://github.com/remote-android/redroid-doc/issues/174" target="_blank" rel="noreferrer">#174</a>,
+          <a href="https://github.com/remote-android/redroid-doc/issues/857" target="_blank" rel="noreferrer">#857</a>),
+          so apps see a black camera and silence — even though this host pipeline is live.
+          Phase 2 closes that gap with the v4l2 camera HAL + an audio socket daemon;
+          everything on this page is already built for it. Full details in the README.
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>redroid (Android-in-Docker) · scrcpy over WebSocket · no KVM needed</span>
+      <span class="muted">No auth by default — keep port 3000 behind your security group / VPN.</span>
+    </footer>
+  </div>
+
+  <!-- ======================= DEVICE VIEW ======================= -->
+  <div id="device" class="view" hidden>
+    <div class="device-topbar">
+      <button class="btn btn-ghost" id="backBtn">‹ Home</button>
+      <div class="device-title" id="deviceTitle">Android</div>
+      <div class="device-actions">
+        <button class="btn btn-ghost" id="audioBtn" title="How to enable sound">🔊</button>
+        <button class="btn btn-ghost" id="fsBtn" title="Fullscreen">⛶</button>
+        <button class="btn btn-ghost" id="tabBtn" title="Open in new tab">↗</button>
+      </div>
+    </div>
+    <div class="phone-frame" id="phoneFrame">
+      <iframe id="streamFrame" title="Android stream" allow="autoplay; fullscreen; microphone; camera"></iframe>
+      <div class="frame-hint" id="frameHint">Starting Android stream…</div>
+    </div>
+    <div class="device-foot muted" id="deviceFoot">
+      Touch, type and scroll directly on the stream — it controls the real device.
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
