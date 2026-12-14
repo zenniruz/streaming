@@ -25,7 +25,10 @@ mkdir -p "$APK_DIR"
 
 # name|packages (comma-separated candidates)|urls (comma-separated, first hit wins)
 APPS=(
-  "whatsapp|com.whatsapp|https://www.whatsapp.com/android/current/WhatsApp.apk,https://d.apkpure.com/b/APK/com.whatsapp?version=latest"
+  # WhatsApp: the apkpure XAPK FIRST — its config.arm64_v8a split carries the
+  # libs; the plain /b/APK/ endpoint serves a lib-less base only (field-checked:
+  # 164 MB file with ZERO lib/ entries). whatsapp.com direct is next.
+  "whatsapp|com.whatsapp|https://d.apkpure.com/b/XAPK/com.whatsapp?version=latest,https://www.whatsapp.com/android/current/WhatsApp.apk,https://d.apkpure.com/b/APK/com.whatsapp?version=latest"
   "telegram|org.telegram.messenger,org.telegram.messenger.web|https://telegram.org/dl/android/apk,https://telegram.org/dl/android,https://d.apkpure.com/b/APK/org.telegram.messenger?version=latest"
   "zangi|com.beint.zangi|https://d.apkpure.com/b/XAPK/com.beint.zangi?version=latest,https://d.apkpure.com/b/APK/com.beint.zangi?version=latest,https://zangi.com/download"
 )
@@ -35,27 +38,41 @@ is_zip() { # APK/XAPK/APKS are all zip containers
 }
 
 has_arm_libs() { # 0 = archive contains arm native libs (single apk or bundle of apks)
-  local f="$1" tmp part ok=1
-  if unzip -l "$f" 2>/dev/null | grep -qE 'lib/(arm64-v8a|armeabi-v7a|armeabi)/'; then
+  local f="$1" tmp part
+  # grep -c, NEVER grep -q in this pipeline: under `set -o pipefail` a -q match
+  # exits early, unzip then dies of SIGPIPE on large listings, and the pipeline
+  # reports FAILURE even though libs ARE present (field bug: every real APK was
+  # rejected as "no arm native libs"; tiny test fixtures never caught it).
+  if [ "$(unzip -l "$f" 2>/dev/null | grep -cE 'lib/(arm64-v8a|armeabi-v7a|armeabi)/')" -gt 0 ]; then
     return 0
   fi
   # XAPK / split bundle: look inside the nested .apk parts
   tmp="$(mktemp -d)"
   unzip -o -q "$f" -d "$tmp" 2>/dev/null || { rm -rf "$tmp"; return 1; }
   while IFS= read -r -d '' part; do
-    if unzip -l "$part" 2>/dev/null | grep -qE 'lib/(arm64-v8a|armeabi-v7a|armeabi)/'; then
-      ok=0
-      break
+    if [ "$(unzip -l "$part" 2>/dev/null | grep -cE 'lib/(arm64-v8a|armeabi-v7a|armeabi)/')" -gt 0 ]; then
+      rm -rf "$tmp"
+      return 0
     fi
   done < <(find "$tmp" -name '*.apk' -print0 2>/dev/null)
   rm -rf "$tmp"
-  return $ok
+  return 1
 }
 
 download() { # url dest — success only for real zips with arm libs
-  local url="$1" dest="$2"
-  curl -fsSL --connect-timeout 15 --max-time 600 -A "$UA" -L -o "$dest" "$url" 2>/dev/null || { rm -f "$dest"; return 1; }
-  if ! is_zip "$dest"; then rm -f "$dest"; return 1; fi
+  local url="$1" dest="$2" err
+  err="$(mktemp)"
+  if ! curl -fsSL --connect-timeout 15 --max-time 600 -A "$UA" -o "$dest" "$url" 2>"$err"; then
+    echo "    (curl failed: $(tr -d '\0' <"$err" | tail -n1))"
+    rm -f "$dest" "$err"
+    return 1
+  fi
+  rm -f "$err"
+  if ! is_zip "$dest"; then
+    echo "    (not a zip — error/HTML page, rejecting)"
+    rm -f "$dest"
+    return 1
+  fi
   if ! has_arm_libs "$dest"; then
     echo "    (downloaded file has no arm native libs — rejecting)"
     rm -f "$dest"
@@ -68,7 +85,8 @@ download() { # url dest — success only for real zips with arm libs
 # root-relative resolved against the page origin).
 scrape_apk_url() { # page-url
   local page="$1" raw href origin
-  raw="$(curl -fsSL --connect-timeout 15 --max-time 60 -A "$UA" "$page" 2>/dev/null)" || return 1
+  # tr -d '\0': binary pages made bash warn "ignored null byte in command substitution"
+  raw="$(curl -fsSL --connect-timeout 15 --max-time 60 -A "$UA" "$page" 2>/dev/null | tr -d '\0')" || return 1
   href="$(printf '%s' "$raw" | grep -oE 'https?://[^"'"'"' <>]+\.apk[^"'"'"' <>]*' | head -n1)"
   if [ -z "$href" ]; then
     href="$(printf '%s' "$raw" | grep -oE '(href|src)="[^"]*\.apk[^"]*"' | head -n1 | sed -E 's/^[^=]+="//; s/"$//')"
@@ -83,7 +101,12 @@ scrape_apk_url() { # page-url
 
 is_installed() { # packages-csv →0 if any is installed
   local p
-  for p in $1; do
+  local -a plist=()
+  # split on commas — plain `for p in $1` only word-splits on whitespace, so
+  # "org.telegram.messenger,org.telegram.messenger.web" was tested as ONE name
+  # and always looked uninstalled (field bug: telegram re-downloaded forever)
+  IFS=',' read -ra plist <<< "$1"
+  for p in "${plist[@]}"; do
     if "$ADB" -s "$SERIAL" shell pm path "$p" >/dev/null 2>&1; then return 0; fi
   done
   return 1
@@ -121,7 +144,9 @@ install_apk_file() { # file packages-csv
   # Retry clean: signature clash / broken partial install → uninstall first
   echo "    install failed, retrying after uninstall: $(tail -n1 "$out")"
   local p
-  for p in $pkgs; do "$ADB" -s "$SERIAL" uninstall "$p" >/dev/null 2>&1 || true; done
+  local -a plist=()
+  IFS=',' read -ra plist <<< "$pkgs"
+  for p in "${plist[@]}"; do "$ADB" -s "$SERIAL" uninstall "$p" >/dev/null 2>&1 || true; done
   if try_install; then
     echo "    installed after reinstall: $(tail -n1 "$out")"
     rm -rf "$tmp"; rm -f "$out"
@@ -135,15 +160,33 @@ install_apk_file() { # file packages-csv
 
 wait_for_device() {
   echo "Waiting for Android at $SERIAL (first boot can take 1-3 minutes)..."
+  local booted=0
   for _ in $(seq 1 90); do
     if "$ADB" connect "$SERIAL" >/dev/null 2>&1 \
        && [ "$("$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-      echo "  Android is booted."
-      return 0
+      booted=1
+      break
     fi
     sleep 4
   done
-  echo "  ERROR: Android did not finish booting. Check: docker logs redroid" >&2
+  if [ "$booted" != 1 ]; then
+    echo "  ERROR: Android did not finish booting. Check: docker logs redroid" >&2
+    return 1
+  fi
+  echo "  Android is booted."
+  # sys.boot_completed=1 can land BEFORE the package service answers, and under
+  # memory pressure system_server can die later ("Can't find service: package"
+  # → adb "failed to create session"). Wait until pm actually responds.
+  echo "Waiting for the package manager..."
+  for _ in $(seq 1 40); do
+    if "$ADB" -s "$SERIAL" shell cmd package list packages >/dev/null 2>&1; then
+      echo "  Package manager is responsive."
+      return 0
+    fi
+    sleep 3
+  done
+  echo "  ERROR: package manager never came up (system_server dead?)." >&2
+  echo "  Try: docker compose up -d --force-recreate redroid" >&2
   return 1
 }
 
@@ -200,7 +243,9 @@ for entry in "${APPS[@]}"; do
   if install_apk_file "$dest" "$pkgs"; then
     if is_installed "$pkgs"; then
       # Best-effort: pre-grant permissions so the first run is smooth
-      for p in $pkgs; do
+      local -a gpl=()
+      IFS=',' read -ra gpl <<< "$pkgs"
+      for p in "${gpl[@]}"; do
         for perm in android.permission.CAMERA android.permission.RECORD_AUDIO \
                    android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE \
                    android.permission.POST_NOTIFICATIONS android.permission.READ_MEDIA_IMAGES \
