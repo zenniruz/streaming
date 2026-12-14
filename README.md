@@ -109,16 +109,26 @@ idempotent — re-run it any time.
 | App | Package | APK architectures | x86 EC2 | ARM EC2 |
 |---|---|---|---|---|
 | WhatsApp | `com.whatsapp` | arm64 + armeabi + **x86 + x86_64** | ✅ native | ✅ native |
-| Telegram | `org.telegram.messenger` | arm64 + armeabi + **x86 + x86_64** | ✅ native | ✅ native |
+| Telegram | `org.telegram.messenger` **or** `org.telegram.messenger.web`¹ | arm64 + armeabi + **x86 + x86_64** | ✅ native | ✅ native |
 | Zangi | `com.beint.zangi` | **arm only** | ❌ ABI fail | ✅ native |
+
+¹ The official direct download (`telegram.org/dl/android/apk`) currently
+serves the "web" variant with package `org.telegram.messenger.web`. Same app,
+same account — the installer and the launcher accept **both** package names
+automatically.
 
 ```bash
 uname -m     # x86_64 → Zangi won't install.  aarch64 → all three fine.
 ```
 
 APKs are downloaded automatically from official sources (with APKPure as
-fallback) into `apks/`. If a download is blocked, grab the APK yourself and
-drop it at `apks/whatsapp.apk` / `apks/telegram.apk` / `apks/zangi.apk`, then:
+fallback) into `apks/`. Every download is verified to be a real zip **that
+contains arm native libraries** before it is installed — split-APK/XAPK
+bundles are extracted and installed part-by-part (`install-multiple`), so an
+app can never end up library-less (Zangi's grey "install from Google Play"
+screen is really its `NativeLibraryMissingActivity` — this check prevents it).
+If a download is blocked, grab the APK/XAPK yourself and drop it at
+`apks/whatsapp.apk` / `apks/telegram.apk` / `apks/zangi.apk`, then:
 
 ```bash
 ./scripts/install-apks.sh
@@ -208,6 +218,8 @@ asked. That has consequences:
 ./start.sh                 # start everything (idempotent)
 ./stop.sh                  # stop everything, keep data
 ./scripts/check-env.sh     # diagnose host: binder, arch, docker, endpoints
+./scripts/diag.sh zangi    # app-level snapshot: packages, displays, logcat
+                           #   (also: whatsapp / telegram / no arg = everything)
 docker logs -f redroid     # Android boot logs
 docker logs -f ws-scrcpy   # stream server logs
 journalctl -u streaming-app -f   # launcher logs
@@ -232,7 +244,10 @@ journalctl -u streaming-app -f   # launcher logs
 | `setup.sh`: *"no binder support found"* | `sudo apt install linux-modules-extra-$(uname -r)` then `sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"`. Still nothing → kernel lacks binderfs; Ubuntu generic HWE kernels have it (`sudo apt install linux-generic-hwe-$(lsb_release -rs)` + reboot). |
 | Android never finishes boot | `docker logs redroid` — common causes: binder missing (above), OOM (raise swap / lower `REDROID_MEM`), or a bad image tag (try `REDROID_TAG=12.0.0-latest`). |
 | Cards say **"not installed"** for Zangi on x86 | Expected — ARM-only APK. Use a `t4g.*` instance for all three apps, or see [Phase 2](#phase-2-calls-camera--microphone) for translation. |
-| APK download fails (403/blocked) | Download manually → `apks/<name>.apk` → `./scripts/install-apks.sh` |
+| **Zangi opens to a grey "Please install Zangi from Google Play" screen** | Misleading message — logcat shows `NativeLibraryMissingActivity`: the installed APK had no native libs (base-only download). Fix: `rm apks/zangi.apk && ./scripts/install-apks.sh` — the script now rejects library-less APKs and installs full split sets. Confirm with `./scripts/diag.sh zangi`. |
+| **Telegram installed but card says "not installed"** | You have the `.web` variant (`org.telegram.messenger.web`) from the official direct link — current code accepts both package names; `git pull` and refresh. |
+| **WhatsApp opens but the screen is blank** | Capture the evidence: `./scripts/diag.sh whatsapp` (shows whether the activity resumed, on which display, and any crash) — then check whether it resumed on the *main* display instead of the stream's virtual display. |
+| APK download fails (403/blocked) | Download manually → `apks/<name>.apk` → `./scripts/install-apks.sh` (XAPK bundles work too) |
 | Black stream / "stream server offline" | `docker logs ws-scrcpy`; confirm `docker ps` shows both containers; `curl -s localhost:8000/stream/` should return HTML. |
 | High latency / choppy video | Prefer the **SSH-tunnel localhost** URL (enables WebCodecs), close other streams (⋮ → Disconnect), drop `REDROID_FPS`/resolution, make sure nothing else is transcoding. |
 | `v4l2loopback` won't load | Needs `linux-headers-$(uname -r)` matching your kernel; reboot after installing headers, then `sudo modprobe v4l2loopback`. Media Studio shows the live state either way. |
