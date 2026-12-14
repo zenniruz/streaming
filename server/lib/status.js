@@ -87,8 +87,18 @@ async function getStatus() {
   if (device) installed = await getInstalledPackages(device.id);
 
   const appStatus = {};
+  const installedPkgs = {};
   for (const app of apps) {
-    appStatus[app.id] = installed ? installed.has(app.pkg) : null; // true/false/null=unknown
+    const candidates = app.pkgs || [app.pkg];
+    if (!installed) {
+      appStatus[app.id] = null; // unknown (device unreachable)
+      installedPkgs[app.id] = null;
+      continue;
+    }
+    // accept any candidate package (e.g. Telegram's .web variant)
+    const found = candidates.find((p) => installed.has(p)) || null;
+    appStatus[app.id] = !!found;
+    installedPkgs[app.id] = found;
   }
 
   return {
@@ -98,6 +108,7 @@ async function getStatus() {
       ? { reachable: true, deviceId: device.id, udid: device.udid, model: device.model }
       : { reachable: false, deviceId: null, udid: null, model: null },
     apps: appStatus,
+    installedPkgs,
     host: {
       arch: require('os').arch(),
       node: process.version,

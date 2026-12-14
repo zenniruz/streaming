@@ -1,10 +1,18 @@
 #!/usr/bin/env bash
 # Download the three APKs into ./apks/ and install them into redroid.
-# Idempotent: skips apps that are already installed.
+# Idempotent: skips apps that are already installed (any candidate package).
 #
-# Every download is verified to be a real APK (zip) before installing.
-# If all download sources fail for an app, the script tells you to drop the
-# APK manually into ./apks/<name>.apk and re-run.
+# Hardened after field debugging:
+#  - adb output goes to a fresh mktemp file (a root-owned /tmp/adb-install.out
+#    from setup.sh used to break non-root runs and print STALE output)
+#  - every download must be a zip AND contain arm native libraries
+#    (a base-only APK installs fine but Zangi then shows a lying
+#    "Please install Zangi from Google Play" screen — really
+#    NativeLibraryMissingActivity)
+#  - split-APK / XAPK bundles are extracted and installed with
+#    install-multiple so the ABI split containing the .so files is included
+#  - Telegram accepts both org.telegram.messenger and the official direct
+#    link's .web variant org.telegram.messenger.web
 set -uo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,55 +23,113 @@ UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrom
 
 mkdir -p "$APK_DIR"
 
-# name|package|url1|url2|...
+# name|packages (comma-separated candidates)|urls (comma-separated, first hit wins)
 APPS=(
-  "whatsapp|com.whatsapp|https://www.whatsapp.com/android/current/WhatsApp.apk|https://d.apkpure.com/b/APK/com.whatsapp?version=latest"
-  "telegram|org.telegram.messenger|https://telegram.org/apk|https://d.apkpure.com/b/APK/org.telegram.messenger?version=latest"
-  "zangi|com.beint.zangi|https://zangi.com/download|https://d.apkpure.com/b/APK/com.beint.zangi?version=latest"
+  "whatsapp|com.whatsapp|https://www.whatsapp.com/android/current/WhatsApp.apk,https://d.apkpure.com/b/APK/com.whatsapp?version=latest"
+  "telegram|org.telegram.messenger,org.telegram.messenger.web|https://telegram.org/dl/android/apk,https://telegram.org/dl/android,https://d.apkpure.com/b/APK/org.telegram.messenger?version=latest"
+  "zangi|com.beint.zangi|https://d.apkpure.com/b/XAPK/com.beint.zangi?version=latest,https://d.apkpure.com/b/APK/com.beint.zangi?version=latest,https://zangi.com/download"
 )
 
-is_apk() { # APK/XAPK/APKS are all zip containers
+is_zip() { # APK/XAPK/APKS are all zip containers
   [ -f "$1" ] && [ "$(head -c 2 "$1" 2>/dev/null)" = "PK" ]
 }
 
-download() { # url dest
+has_arm_libs() { # 0 = archive contains arm native libs (single apk or bundle of apks)
+  local f="$1" tmp part ok=1
+  if unzip -l "$f" 2>/dev/null | grep -qE 'lib/(arm64-v8a|armeabi-v7a|armeabi)/'; then
+    return 0
+  fi
+  # XAPK / split bundle: look inside the nested .apk parts
+  tmp="$(mktemp -d)"
+  unzip -o -q "$f" -d "$tmp" 2>/dev/null || { rm -rf "$tmp"; return 1; }
+  while IFS= read -r -d '' part; do
+    if unzip -l "$part" 2>/dev/null | grep -qE 'lib/(arm64-v8a|armeabi-v7a|armeabi)/'; then
+      ok=0
+      break
+    fi
+  done < <(find "$tmp" -name '*.apk' -print0 2>/dev/null)
+  rm -rf "$tmp"
+  return $ok
+}
+
+download() { # url dest — success only for real zips with arm libs
   local url="$1" dest="$2"
-  curl -fsSL --connect-timeout 15 --max-time 600 -A "$UA" -L -o "$dest" "$url" 2>/dev/null || return 1
-  is_apk "$dest" || { rm -f "$dest"; return 1; }
+  curl -fsSL --connect-timeout 15 --max-time 600 -A "$UA" -L -o "$dest" "$url" 2>/dev/null || { rm -f "$dest"; return 1; }
+  if ! is_zip "$dest"; then rm -f "$dest"; return 1; fi
+  if ! has_arm_libs "$dest"; then
+    echo "    (downloaded file has no arm native libs — rejecting)"
+    rm -f "$dest"
+    return 1
+  fi
   return 0
 }
 
-# Some sources serve an HTML page (or an XAPK bundle). If the page contains an
-# .apk link, follow it once.
+# Some sources serve an HTML page. Follow one .apk link from it (absolute, or
+# root-relative resolved against the page origin).
 scrape_apk_url() { # page-url
-  curl -fsSL --connect-timeout 15 --max-time 60 -A "$UA" "$1" 2>/dev/null \
-    | grep -oE 'https?://[^"'"'"' <>]+\.apk[^"'"'"' <>]*' | head -n1
+  local page="$1" raw href origin
+  raw="$(curl -fsSL --connect-timeout 15 --max-time 60 -A "$UA" "$page" 2>/dev/null)" || return 1
+  href="$(printf '%s' "$raw" | grep -oE 'https?://[^"'"'"' <>]+\.apk[^"'"'"' <>]*' | head -n1)"
+  if [ -z "$href" ]; then
+    href="$(printf '%s' "$raw" | grep -oE '(href|src)="[^"]*\.apk[^"]*"' | head -n1 | sed -E 's/^[^=]+="//; s/"$//')"
+    [ -n "$href" ] || return 1
+    case "$href" in
+      /*) origin="$(printf '%s' "$page" | sed -E 's#^(https?://[^/]+).*#\1#')"; href="$origin$href" ;;
+      *)  href="$(printf '%s' "$page" | sed -E 's#(https?://[^/]+).*#\1#')/$href" ;;
+    esac
+  fi
+  printf '%s' "$href"
 }
 
-install_apk_file() { # file package
-  local file="$1" pkg="$2" out
-  # Plain APK
-  if "$ADB" -s "$SERIAL" install -r "$file" >/tmp/adb-install.out 2>&1; then
-    out="$(cat /tmp/adb-install.out)"
-    echo "    installed: $out"
+is_installed() { # packages-csv →0 if any is installed
+  local p
+  for p in $1; do
+    if "$ADB" -s "$SERIAL" shell pm path "$p" >/dev/null 2>&1; then return 0; fi
+  done
+  return 1
+}
+
+install_apk_file() { # file packages-csv
+  local file="$1" pkgs="$2"
+  local out tmp part
+  local -a parts=()
+  out="$(mktemp)"
+  tmp="$(mktemp -d)"
+
+  # Bundle (XAPK / splits) → extract every .apk; plain apk → use the file itself
+  unzip -o -q "$file" -d "$tmp" 2>/dev/null || true
+  while IFS= read -r -d '' part; do parts+=("$part"); done < <(find "$tmp" -name '*.apk' -print0 2>/dev/null)
+  if [ "${#parts[@]}" -eq 0 ]; then
+    parts=("$file")
+    rm -rf "$tmp"; tmp=""
+  fi
+
+  try_install() {
+    if [ "${#parts[@]}" -eq 1 ]; then
+      "$ADB" -s "$SERIAL" install -r "${parts[0]}" >"$out" 2>&1
+    else
+      "$ADB" -s "$SERIAL" install-multiple -r "${parts[@]}" >"$out" 2>&1
+    fi
+  }
+
+  if try_install; then
+    echo "    installed$([ "${#parts[@]}" -gt 1 ] && echo " (${#parts[@]} splits)"): $(tail -n1 "$out")"
+    rm -rf "$tmp"; rm -f "$out"
     return 0
   fi
-  # XAPK / split APKs: extract every .apk inside and install them together
-  local tmp
-  tmp="$(mktemp -d)"
-  if unzip -o -q "$file" -d "$tmp" 2>/dev/null; then
-    local -a parts=()
-    while IFS= read -r -d '' f; do parts+=("$f"); done < <(find "$tmp" -name '*.apk' -print0 2>/dev/null)
-    if [ "${#parts[@]}" -gt 0 ]; then
-      if "$ADB" -s "$SERIAL" install-multiple -r "${parts[@]}" >/tmp/adb-install.out 2>&1; then
-        echo "    installed (split): $(cat /tmp/adb-install.out)"
-        rm -rf "$tmp"
-        return 0
-      fi
-    fi
+
+  # Retry clean: signature clash / broken partial install → uninstall first
+  echo "    install failed, retrying after uninstall: $(tail -n1 "$out")"
+  local p
+  for p in $pkgs; do "$ADB" -s "$SERIAL" uninstall "$p" >/dev/null 2>&1 || true; done
+  if try_install; then
+    echo "    installed after reinstall: $(tail -n1 "$out")"
+    rm -rf "$tmp"; rm -f "$out"
+    return 0
   fi
-  rm -rf "$tmp"
-  echo "    install failed: $(cat /tmp/adb-install.out)"
+
+  echo "    install failed: $(cat "$out")"
+  rm -rf "$tmp"; rm -f "$out"
   return 1
 }
 
@@ -83,51 +149,69 @@ wait_for_device() {
 
 wait_for_device || exit 1
 
-# ABI of the container (x86_64 or arm64)
 DEVICE_ABI="$("$ADB" -s "$SERIAL" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')"
 echo "Device ABI: ${DEVICE_ABI:-unknown}"
 
 for entry in "${APPS[@]}"; do
-  IFS='|' read -r name pkg url1 url2 <<< "$entry"
+  IFS='|' read -r name pkgs urls <<< "$entry"
   echo
-  echo "== $name ($pkg) =="
+  echo "== $name ($pkgs) =="
 
-  if "$ADB" -s "$SERIAL" shell pm path "$pkg" >/dev/null 2>&1; then
+  if is_installed "$pkgs"; then
     echo "  already installed, skipping"
     continue
   fi
 
   dest="$APK_DIR/$name.apk"
   got=""
-  if is_apk "$dest"; then
-    echo "  using existing $(basename "$dest")"
-    got="$dest"
-  else
-    for url in "$url1" "$url2"; do
+
+  if is_zip "$dest"; then
+    if has_arm_libs "$dest"; then
+      echo "  using existing $(basename "$dest")"
+      got="$dest"
+    else
+      echo "  existing $(basename "$dest") has no arm native libs — discarding"
+      rm -f "$dest"
+    fi
+  fi
+
+  if [ -z "$got" ]; then
+    IFS=',' read -ra ulist <<< "$urls"
+    for url in "${ulist[@]}"; do
       echo "  downloading $url"
       if download "$url" "$dest"; then got="$dest"; break; fi
-      # HTML page? try scraping a direct .apk link from it
-      local_apk="$(scrape_apk_url "$url")"
-      if [ -n "$local_apk" ] && download "$local_apk" "$dest"; then got="$dest"; break; fi
+      scraped="$(scrape_apk_url "$url")"
+      if [ -n "$scraped" ] && download "$scraped" "$dest"; then
+        echo "    (via link scraped from page)"
+        got="$dest"
+        break
+      fi
     done
     if [ -z "$got" ]; then
-      echo "  could not download automatically."
-      echo "  -> Download the $name APK on your phone/PC and copy it to:"
+      echo "  could not download a valid APK (zip + arm libs) automatically."
+      echo "  -> Download the $name APK/XAPK manually and copy it to:"
       echo "     $dest"
-      echo "     then re-run: ./setup.sh   (or: ./scripts/install-apks.sh)"
+      echo "     (XAPK bundles are fine — this script installs all parts.)"
+      echo "     then re-run: ./scripts/install-apks.sh"
       continue
     fi
   fi
 
-  if install_apk_file "$dest" "$pkg"; then
-    # Best-effort: pre-grant the permissions the apps need so the first run is smooth
-    for perm in android.permission.CAMERA android.permission.RECORD_AUDIO \
-               android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE \
-               android.permission.POST_NOTIFICATIONS android.permission.READ_MEDIA_IMAGES \
-               android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO; do
-      "$ADB" -s "$SERIAL" shell pm grant "$pkg" "$perm" >/dev/null 2>&1 || true
-    done
-    echo "  permissions pre-granted (best effort)"
+  if install_apk_file "$dest" "$pkgs"; then
+    if is_installed "$pkgs"; then
+      # Best-effort: pre-grant permissions so the first run is smooth
+      for p in $pkgs; do
+        for perm in android.permission.CAMERA android.permission.RECORD_AUDIO \
+                   android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE \
+                   android.permission.POST_NOTIFICATIONS android.permission.READ_MEDIA_IMAGES \
+                   android.permission.READ_MEDIA_VIDEO android.permission.READ_MEDIA_AUDIO; do
+          "$ADB" -s "$SERIAL" shell pm grant "$p" "$perm" >/dev/null 2>&1 || true
+        done
+      done
+      echo "  verified installed + permissions pre-granted (best effort)"
+    else
+      echo "  WARNING: install reported success but package not found!"
+    fi
   else
     echo "  NOTE: if the failure is INSTALL_FAILED_NO_MATCHING_ABIS, this app does"
     echo "  not ship binaries for ${DEVICE_ABI:-this ABI}. Zangi, for example, is"
@@ -137,4 +221,4 @@ done
 
 echo
 echo "== Installed packages =="
-"$ADB" -s "$SERIAL" shell pm list packages 2>/dev/null | grep -E 'whatsapp|telegram|zangi' || true
+"$ADB" -s "$SERIAL" shell pm list packages 2>/dev/null | grep -E 'whatsapp|telegram|zangi|vending' || true

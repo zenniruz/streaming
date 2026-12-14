@@ -49,11 +49,19 @@ app.get('/api/apps', async (req, res) => {
     const st = await status.getStatus();
     const deviceId = st.android.deviceId;
     res.json(
-      apps.map((a) => ({
-        ...a,
-        installed: st.apps[a.id],
-        streamUrl: deviceId ? `/stream/${encodeURIComponent(deviceId)}/${a.pkg}` : null,
-      }))
+      apps.map((a) => {
+        // Use the package that is actually installed (Telegram's official
+        // direct APK is the .web variant), falling back to the primary name.
+        const installedPkg = (st.installedPkgs && st.installedPkgs[a.id]) || a.pkg;
+        const installed = st.apps[a.id];
+        return {
+          ...a,
+          installed,
+          installedPkg: installed ? installedPkg : null,
+          streamUrl:
+            deviceId && installed ? `/stream/${encodeURIComponent(deviceId)}/${installedPkg}` : null,
+        };
+      })
     );
   } catch (err) {
     res.status(500).json({ error: err.message });
