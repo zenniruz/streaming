@@ -48,9 +48,15 @@ if lg:
   else
     printf '  ffmpeg: %snone%s (spawned after handshake)\n' "$RD" "$R"
   fi
-  rev=$(adb reverse --list 2>/dev/null | grep holtdroid || true)
+  # NB: must pass -s — ws-scrcpy adds a second transport (redroid:5555), and a
+  # bare `adb reverse --list` errors "more than one device" (looked like MISSING).
+  printf '  transports: %s\n' "$(adb devices 2>/dev/null | sed -n '2,$p' | grep -v '^$' | tr '\t' ' ' | tr '\n' ';')"
+  rev_out=$($ADB reverse --list 2>&1 || true)
+  rev=$(printf '%s' "$rev_out" | grep holtdroid || true)
   if [ -n "$rev" ]; then printf '  reverse: %sok%s %s\n' "$G" "$R" "$rev"
-  else printf '  reverse: %sMISSING%s — server re-arms it within 5 s of a drop\n' "$RD" "$R"; fi
+  elif printf '%s' "$rev_out" | grep -qi error; then
+    printf '  reverse: %scheck failed%s — %s\n' "$RD" "$R" "$(printf '%s' "$rev_out" | head -1)"
+  else printf '  reverse: %sMISSING%s — keep-alive re-arms within 5 s\n' "$RD" "$R"; fi
 
   # [2] provider inside the container
   printf '\n%s[2] PROVIDER (container)%s\n' "$B" "$R"
