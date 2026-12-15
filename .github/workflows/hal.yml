@@ -84,3 +84,13 @@ jobs:
           gh release upload hal-v1 \
             "libcamera-provider-${{ matrix.arch }}" mic.dex "SHA256SUMS-${{ matrix.arch }}" \
             --clobber --repo "$GITHUB_REPOSITORY"
+
+      # Builds the COMPLETE image (fetch path included) so bugs in stages the
+      # camera-artifacts target never touches — like hal-fetch — fail here,
+      # not on the server box. Foreign-arch images are stored, not run.
+      - name: Validate full image build (fetch path)
+        run: |
+          docker buildx build -f docker/Dockerfile.camera \
+            --platform "${{ matrix.platform }}" \
+            --build-arg HAL_ARCH="${{ matrix.arch }}" \
+            -t "phase2-test:${{ matrix.arch }}" --load .

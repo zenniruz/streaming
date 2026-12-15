@@ -115,7 +115,7 @@ FROM docker.io/library/debian:trixie-slim AS hal-fetch
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-ARG HAL_VERSION
+ARG HAL_VERSION=hal-v1
 ARG TARGETARCH
 RUN set -eux; \
     base="https://github.com/zenniruz/streaming/releases/download/${HAL_VERSION}"; \
