@@ -222,6 +222,7 @@ COPY --chmod=0644 --chown=0:0 docker/hal-prebuilt/mic.dex /vendor/etc/mic.dex
 COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.rc /vendor/etc/init/
 COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.xml /vendor/etc/vintf/manifest/
 COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.xml /vendor/etc/permissions/
+COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.microphone.xml /vendor/etc/permissions/
 COPY --chmod=0644 --chown=0:0 --from=bluetooth-off /handheld_core_hardware.xml /vendor/etc/permissions/handheld_core_hardware.xml
 # Native-bridge upgrade: libndk_translation (64+32-bit) + patched build.prop
 COPY --from=ndk /out/ /
