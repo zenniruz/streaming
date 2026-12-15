@@ -84,7 +84,7 @@ function ensureRoot() {
 }
 
 /* --------------------------------------------------------------- camera --- */
-const CAM = { server: null, ffmpeg: null, conns: new Set(), file: null, startedAt: 0, log: '', last: null };
+const CAM = { server: null, ffmpeg: null, conns: new Set(), file: null, startedAt: 0, log: '', last: null, keepalive: null };
 
 function spawnCameraFfmpeg(src, w, h, fps, sock) {
   if (CAM.ffmpeg) {
@@ -153,10 +153,26 @@ function startCamera(srcFile) {
   });
   // listen() is async but errors surface via 'error'; assume bound (same tick
   // for loopback) — status reads CAM.server which we set in the callback.
+
+  // adb reverse rules die whenever the adb server or the adbd connection
+  // resets; re-assert every 5 s while a session is armed so the HAL can
+  // always connect (a dropped rule silently starves the feed).
+  if (CAM.keepalive) clearInterval(CAM.keepalive);
+  CAM.keepalive = setInterval(() => {
+    if (!CAM.server) return;
+    const l = adbSync(['reverse', '--list'], 4000);
+    if (!(l.stdout || '').includes(`localabstract:${CAM_SOCKET}`)) {
+      const r = adbSync(['reverse', `localabstract:${CAM_SOCKET}`, `tcp:${CAM_PORT}`], 5000);
+      CAM.log = (CAM.log + (r.status === 0
+        ? 'reverse re-armed after drop\n'
+        : 'reverse re-arm FAILED\n')).slice(-2000);
+    }
+  }, 5000);
   return { port: CAM_PORT };
 }
 
 function stopCamera() {
+  if (CAM.keepalive) { clearInterval(CAM.keepalive); CAM.keepalive = null; }
   for (const c of [...CAM.conns]) {
     try { c.destroy(); } catch { /* noop */ }
   }
