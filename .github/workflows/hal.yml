@@ -19,6 +19,13 @@ on:
       - '.github/workflows/hal.yml'
   workflow_dispatch:
 
+# Serialise whole runs: overlapping runs used to --clobber the same release
+# assets (delete-then-upload) while the other run's image build was still
+# downloading them → transient 404s. Queued, not cancelled.
+concurrency:
+  group: hal-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
