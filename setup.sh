@@ -140,7 +140,19 @@ sudo -u "$RUN_USER" bash -c "cd '$REPO_DIR/server' && npm install --omit=dev --n
   || (cd server && npm install --omit=dev --no-audit --no-fund)
 ok "npm dependencies installed"
 mkdir -p "$REPO_DIR/data/media" "$REPO_DIR/apks"
-chown -R "$RUN_USER":"$RUN_USER" "$REPO_DIR/data" "$REPO_DIR/apks" 2>/dev/null || true
+# Host-facing dirs ONLY — never chown data/redroid. That directory IS Android's
+# /data (bind-mounted by docker-compose): its numeric uids belong to Android
+# (keystore=1017, system=1000, misc group=9998…). A blanket chown hands
+# keystore's files to uid 1000 → keystore2 can't open persistent.sqlite →
+# LockSettingsService AssertionError kills system_server → pm dies mid-install
+# (field incident 2026-12-14: "Can't find service: package" + Broken pipe).
+chown -R "$RUN_USER":"$RUN_USER" "$REPO_DIR/apks" "$REPO_DIR/data/media" "$REPO_DIR/data/diag" 2>/dev/null || true
+# Self-heal: restore Android's keystore dir ownership if anything ever broke it
+# (older setup.sh, a manual `sudo chown -R`, etc.)
+if [ -d "$REPO_DIR/data/redroid/misc/keystore" ]; then
+  chown -R 1017:1017 "$REPO_DIR/data/redroid/misc/keystore" 2>/dev/null || true
+  chmod 700 "$REPO_DIR/data/redroid/misc/keystore" 2>/dev/null || true
+fi
 
 # -----------------------------------------------------------------------------
 log "7/7  Android (redroid) + apps"
