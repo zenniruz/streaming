@@ -307,6 +307,12 @@ function getAndroidSide() {
     if (adbOk()) {
       const lshal = adbSync(['shell', 'lshal', '-s'], 8000);
       camera = /holtdroid/.test(lshal.stdout || '');
+      if (!camera) {
+        // lshal can miss the lazily-registered provider even while
+        // cameraserver is connected — dumpsys media.camera never does.
+        const dump = adbSync(['shell', 'dumpsys', 'media.camera'], 8000);
+        camera = /holtdroid/.test(dump.stdout || '');
+      }
       mic = adbSync(['shell', 'ls', MIC_DEX], 5000).status === 0;
     }
     HAL.at = now;

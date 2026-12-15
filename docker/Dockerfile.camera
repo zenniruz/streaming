@@ -135,13 +135,16 @@ COPY --from=bluetooth-off-build /out/ /
 # ---- final image -----------------------------------------------------------
 # HAL assets come from the build context (git) — see header. ARG TARGETARCH
 # picks docker/hal-prebuilt/{amd64,arm64}/ automatically.
+# --chmod is load-bearing: init REJECTS rc files writable by non-root
+# ("Unable to read config ... Skipping insecure file") and plain COPY
+# preserves the checkout's umask (0664 group-writable). Force canonical modes.
 FROM redroid
 ARG TARGETARCH
-COPY --chown=0:0 docker/hal-prebuilt/${TARGETARCH}/libcamera-provider /vendor/bin/hw/android.hardware.camera.provider-holtdroid
-COPY --chown=0:0 docker/hal-prebuilt/mic.dex /vendor/etc/mic.dex
-COPY --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.rc /vendor/etc/init/
-COPY --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.xml /vendor/etc/vintf/manifest/
-COPY --chown=0:0 docker/camera/android.hardware.camera.xml /vendor/etc/permissions/
-COPY --from=bluetooth-off --chown=0:0 /handheld_core_hardware.xml /vendor/etc/permissions/handheld_core_hardware.xml
+COPY --chmod=0755 --chown=0:0 docker/hal-prebuilt/${TARGETARCH}/libcamera-provider /vendor/bin/hw/android.hardware.camera.provider-holtdroid
+COPY --chmod=0644 --chown=0:0 docker/hal-prebuilt/mic.dex /vendor/etc/mic.dex
+COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.rc /vendor/etc/init/
+COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.xml /vendor/etc/vintf/manifest/
+COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.xml /vendor/etc/permissions/
+COPY --chmod=0644 --chown=0:0 --from=bluetooth-off /handheld_core_hardware.xml /vendor/etc/permissions/handheld_core_hardware.xml
 LABEL org.opencontainers.image.source="https://github.com/zenniruz/streaming" \
       org.opencontainers.image.description="redroid 13 + holtdroid AIDL camera provider + mic helper (Apache-2.0, see docker/camera/README.md)"
