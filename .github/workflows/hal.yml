@@ -1,0 +1,53 @@
+# Builds the Phase 2 camera HAL + mic helper natively (GitHub's amd64
+# runners — no qemu), for BOTH Android image arches, and uploads them as
+# artifacts. Attaching them to a release is a manual, versioned step
+# (docker/Dockerfile.camera fetches release assets by tag + sha256).
+#
+# Trigger: any push touching docker/camera/** or the camera Dockerfile.
+name: hal
+
+on:
+  push:
+    paths:
+      - 'docker/camera/**'
+      - 'docker/Dockerfile.camera'
+      - '.github/workflows/hal.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+          - platform: linux/arm64
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+
+      # Needed so target-platform base images (arm64) can be pulled/mounted;
+      # the heavy camera-build stage itself runs natively on $BUILDPLATFORM.
+      - uses: docker/setup-qemu-action@v3
+
+      - name: Build camera artifacts (${{ matrix.arch }})
+        run: |
+          docker buildx build -f docker/Dockerfile.camera \
+            --platform "${{ matrix.platform }}" \
+            --build-arg HAL_ARCH="${{ matrix.arch }}" \
+            --target camera-artifacts \
+            --output "type=local,dest=out" .
+
+      - name: Sanity check outputs
+        run: |
+          test -f out/bin/hw/android.hardware.camera.provider-holtdroid
+          test -f out/mic.dex
+          file out/bin/hw/android.hardware.camera.provider-holtdroid
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hal-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error

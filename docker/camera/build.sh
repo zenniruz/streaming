@@ -6,10 +6,13 @@ set -eu
 cd /w
 TC=/w/ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 API=33
-case "${TARGETARCH:-amd64}" in
+# HAL_ARCH = target Android image arch (CI passes it explicitly; the stage is
+# $BUILDPLATFORM so TARGETARCH alone would be the builder's arch, not the
+# image's). NDK is x86_64-hosted and cross-compiles both cases.
+case "${HAL_ARCH:-${TARGETARCH:-amd64}}" in
   amd64) TRIPLE=x86_64-linux-android ;;
   arm64) TRIPLE=aarch64-linux-android ;;
-  *) echo "unsupported TARGETARCH: ${TARGETARCH:-}" >&2; exit 1 ;;
+  *) echo "unsupported arch: ${HAL_ARCH:-${TARGETARCH:-}}" >&2; exit 1 ;;
 esac
 mode="${1:-all}"
 if [ "$mode" = all ] || [ "$mode" = compile ]; then

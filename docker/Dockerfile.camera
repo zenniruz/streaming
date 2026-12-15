@@ -29,9 +29,13 @@
 ARG REDROID_IMAGE=docker.io/redroid/redroid:13.0.0-latest
 FROM ${REDROID_IMAGE} AS redroid
 
-# ---- camera provider binary (NDK is x86_64-only → build stage is amd64) ----
-FROM --platform=linux/amd64 docker.io/library/debian:trixie-slim AS camera-build
+# ---- camera provider binary from source (CI runs these stages natively) ---
+# Stage runs on $BUILDPLATFORM (native, fast — never qemu) and cross-compiles
+# for HAL_ARCH (amd64|arm64 = the target redroid image's arch). The NDK is
+# x86_64-hosted either way.
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim AS camera-build
 ARG TARGETARCH
+ARG HAL_ARCH=amd64
 ARG NDK=r28c
 ARG NDK_SHA1=a7b54a5de87fecd125a17d54f73c446199e72a64
 ARG BUILD_TOOLS_ZIP=build-tools_r35_linux.zip
@@ -85,6 +89,15 @@ RUN set -eux; \
     javac --release 8 -d /w/mic /w/mic/Mic.java; \
     /w/build-tools/d8 --output /w/mic /w/mic/Mic.class; \
     cp /w/mic/classes.dex /out/mic.dex
+
+# ---- export hook for CI / local asset production ---------------------------
+#   docker buildx build -f docker/Dockerfile.camera --platform linux/arm64 \
+#     --build-arg HAL_ARCH=arm64 --target camera-artifacts \
+#     --output type=local,dest=out .
+# .github/workflows/hal.yml runs this for amd64+arm64 on push and publishes
+# the results as release assets (the image's default build fetches those).
+FROM scratch AS camera-artifacts
+COPY --from=camera-build /out/ /
 
 # ---- the4 files that turn stock redroid into a camera-capable device ------
 FROM scratch AS camera-on
