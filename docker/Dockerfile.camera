@@ -193,7 +193,7 @@ RUN set -eux; \
 # ro.dalvik.vm.isa.arm{,64} and ro.enable.native.bridge.exec stay untouched
 # so arm32 apps keep working.
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim AS bridge
-COPY --from=redroid /vendor/build.prop /in/
+COPY --from=redroid /vendor/build.prop /vendor/bin/gpu_config.sh /in/
 COPY --from=ndk /ndk_translation.prop /ndk.prop
 RUN set -eux; \
     mkdir /out; \
@@ -204,7 +204,10 @@ RUN set -eux; \
     test "$(grep -c '^ro.dalvik.vm.native.bridge=libndk_translation.so$' /out/build.prop)" = 1; \
     test "$(grep -c '^ro.dalvik.vm.isa.arm=x86$' /out/build.prop)" = 1; \
     test "$(grep -c '^ro.dalvik.vm.isa.arm64=x86_64$' /out/build.prop)" = 1; \
-    if [ -s /ndk.prop ]; then cat /ndk.prop >> /out/build.prop; fi
+    if [ -s /ndk.prop ]; then cat /ndk.prop >> /out/build.prop; fi; \
+    grep -q '^    setprop ro.hardware.gralloc gbm$' /in/gpu_config.sh; \
+    sed 's/^    setprop ro.hardware.gralloc gbm$/    setprop ro.hardware.gralloc cros/' /in/gpu_config.sh > /out/gpu_config.sh; \
+    grep -q '^    setprop ro.hardware.gralloc cros$' /out/gpu_config.sh
 
 # ---- final image -----------------------------------------------------------
 # HAL assets come from the build context (git) — see header. ARG TARGETARCH
@@ -223,5 +226,7 @@ COPY --chmod=0644 --chown=0:0 --from=bluetooth-off /handheld_core_hardware.xml /
 # Native-bridge upgrade: libndk_translation (64+32-bit) + patched build.prop
 COPY --from=ndk /out/ /
 COPY --chmod=0644 --chown=0:0 --from=bridge /out/build.prop /vendor/build.prop
+# host GPU mode: gralloc gbm -> cros (holtdroid's flip; cros needs no render node)
+COPY --chmod=0755 --chown=0:0 --from=bridge /out/gpu_config.sh /vendor/bin/gpu_config.sh
 LABEL org.opencontainers.image.source="https://github.com/zenniruz/streaming" \
       org.opencontainers.image.description="redroid 13 + holtdroid AIDL camera provider + mic helper (Apache-2.0, see docker/camera/README.md)"
