@@ -138,11 +138,17 @@ COPY docker/camera/android.hardware.camera.xml /etc/permissions/
 # ---- strip the bluetooth feature (BT HAL crash-loops on Android 13/14) ----
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim AS bluetooth-off-build
 COPY --from=redroid /vendor/etc/permissions/handheld_core_hardware.xml /in/
+# Indent-tolerant strip + invariant post-check: the old pre-check demanded an
+# exact 4-space line (brittle across redroid tags); the real requirement is
+# that no android.hardware.bluetooth FEATURE survives.
 RUN set -eux; \
     mkdir /out; \
-    grep -qx '    <feature name="android.hardware.bluetooth" />' /in/handheld_core_hardware.xml; \
-    grep -vx '    <feature name="android.hardware.bluetooth" />' /in/handheld_core_hardware.xml > /out/handheld_core_hardware.xml; \
-    if grep -q 'android.hardware.bluetooth"' /out/handheld_core_hardware.xml; then exit 1; fi
+    grep -v '<feature name="android.hardware.bluetooth" />' /in/handheld_core_hardware.xml > /out/handheld_core_hardware.xml; \
+    if grep -q 'hardware.bluetooth"' /out/handheld_core_hardware.xml; then \
+      echo 'ERROR: bluetooth feature line not removed:'; \
+      grep -n 'bluetooth' /out/handheld_core_hardware.xml || true; \
+      exit 1; \
+    fi
 FROM scratch AS bluetooth-off
 COPY --from=bluetooth-off-build /out/ /
 
