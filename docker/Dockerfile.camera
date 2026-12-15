@@ -24,11 +24,13 @@
 # stream keeps working exactly like stock 12) while gaining the AIDL camera
 # provider era (13+).
 #
-# The provider binary + mic.dex are NOT compiled on your box: the default
-# build fetches them from the GitHub release hal-v1 (sha256-verified).
+# The provider binary + mic.dex are NOT compiled on your box: they live in
+# the build context under docker/hal-prebuilt/<arch>/ (git COPY — no network,
+# works because the repo is private: anonymous release downloads 404).
 # CI (.github/workflows/hal.yml) compiles both arches natively on every push
-# touching docker/camera/** and publishes them there. Manual asset rebuild on
-# any amd64 Linux (source stages below; NDK is x86_64-hosted, cross-compiles):
+# touching docker/camera/**, publishes them to the hal-assets branch, and
+# they are synced into this branch from there. Manual asset rebuild on any
+# amd64 Linux (source stages below; NDK is x86_64-hosted, cross-compiles):
 #   docker buildx build -f docker/Dockerfile.camera --platform linux/arm64 \
 #     --build-arg HAL_ARCH=arm64 --target camera-artifacts \
 #     --output type=local,dest=out .
@@ -106,28 +108,6 @@ RUN set -eux; \
 FROM scratch AS camera-artifacts
 COPY --from=camera-build /out/ /
 
-# ---- DEFAULT: prebuilt HAL assets from release hal-v1 (fast, no compile) --
-# sha256-verified against the sums published with the release. On an arm64
-# box this stage runs natively (target platform == host); CI runs it under
-# qemu for the cross-arch leg only (a few seconds of curl either way).
-ARG HAL_VERSION=hal-v1
-FROM docker.io/library/debian:trixie-slim AS hal-fetch
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/*
-ARG HAL_VERSION=hal-v1
-ARG TARGETARCH
-RUN set -eux; \
-    base="https://github.com/zenniruz/streaming/releases/download/${HAL_VERSION}"; \
-    mkdir -p dl; cd dl; \
-    curl -fsSL --retry 8 --retry-delay 3 --retry-all-errors -O "$base/libcamera-provider-${TARGETARCH}"; \
-    curl -fsSL --retry 8 --retry-delay 3 --retry-all-errors -O "$base/mic.dex"; \
-    curl -fsSL --retry 8 --retry-delay 3 --retry-all-errors -O "$base/SHA256SUMS-${TARGETARCH}"; \
-    sha256sum -c "SHA256SUMS-${TARGETARCH}"; \
-    mkdir -p /out/bin/hw; \
-    mv "libcamera-provider-${TARGETARCH}" /out/bin/hw/android.hardware.camera.provider-holtdroid; \
-    mv mic.dex /out/
-
 # ---- the4 files that turn stock redroid into a camera-capable device ------
 FROM scratch AS camera-on
 COPY --from=camera-build /out/bin/ /bin/
@@ -153,9 +133,12 @@ FROM scratch AS bluetooth-off
 COPY --from=bluetooth-off-build /out/ /
 
 # ---- final image -----------------------------------------------------------
+# HAL assets come from the build context (git) — see header. ARG TARGETARCH
+# picks docker/hal-prebuilt/{amd64,arm64}/ automatically.
 FROM redroid
-COPY --from=hal-fetch --chown=0:0 /out/bin/ /vendor/bin/
-COPY --from=hal-fetch --chown=0:0 /out/mic.dex /vendor/etc/mic.dex
+ARG TARGETARCH
+COPY --chown=0:0 docker/hal-prebuilt/${TARGETARCH}/libcamera-provider /vendor/bin/hw/android.hardware.camera.provider-holtdroid
+COPY --chown=0:0 docker/hal-prebuilt/mic.dex /vendor/etc/mic.dex
 COPY --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.rc /vendor/etc/init/
 COPY --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.xml /vendor/etc/vintf/manifest/
 COPY --chown=0:0 docker/camera/android.hardware.camera.xml /vendor/etc/permissions/

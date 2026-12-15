@@ -25,13 +25,24 @@ single-node setup.
 ## Build pipeline (Phase 2 HAL)
 
 `docker/Dockerfile.camera` (the image build) does **not** compile on your
-box — it fetches the provider binary + `mic.dex` from release **`hal-v1`**
-and verifies `SHA256SUMS-<arch>`.
+box — it `COPY`s the provider binary + `mic.dex` from
+`docker/hal-prebuilt/<arch>/` in the build context. (A GitHub release was
+the first transport, but this repo is private: unauthenticated release
+downloads 404 inside `docker build`, and the box has no token to give it.)
 
 Assets are produced by `.github/workflows/hal.yml` on every push touching
-this directory: both arches build natively on GitHub runners (the `camera-build`
-stage runs on `$BUILDPLATFORM` — never under qemu — and the x86_64-hosted
-NDK cross-compiles for `HAL_ARCH`) and publish straight to the release.
+this directory: both arches build natively on GitHub runners (the
+`camera-build` stage runs on `$BUILDPLATFORM` — never under qemu — and the
+x86_64-hosted NDK cross-compiles for `HAL_ARCH`), the results are pushed to
+the **`hal-assets` branch**, and the workflow then validates the complete
+image from that context — exactly what the server box will build. Sync into
+the session branch when assets change:
+
+```sh
+git fetch origin hal-assets
+git checkout origin/hal-assets -- docker/hal-prebuilt
+git add docker/hal-prebuilt && git commit -m "chore(hal): sync prebuilt assets"
+```
 
 Manual asset rebuild (any amd64 Linux with Docker):
 
@@ -42,6 +53,6 @@ docker buildx build -f docker/Dockerfile.camera --platform linux/arm64 \
 ```
 
 The source stages stay in the Dockerfile for full source builds; assembling
-the image entirely from source means swapping the `hal-fetch` copies for
+the image entirely from source means swapping the context COPYs for
 `camera-on` + the `camera-build` mic.dex line (slow on arm64 boxes — clang
-under qemu — which is exactly why the release path is the default).
+under qemu — which is exactly why CI-built assets are the default).

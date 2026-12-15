@@ -1,11 +1,10 @@
 # Builds the Phase 2 camera HAL + mic helper natively (GitHub's amd64
-# runners — no qemu), for BOTH Android image arches, and publishes the
-# outputs directly to the release hal-v1 (per-arch SHA256SUMS).
-# docker/Dockerfile.camera fetches release assets by tag and verifies the
-# sums — the server box never compiles anything.
-#
-# No actions/upload-artifact: the account's artifact storage quota is
-# exhausted; release assets are the transport instead.
+# runners — no qemu), for BOTH Android image arches, and publishes them to
+# the `hal-assets` branch under docker/hal-prebuilt/. That branch is synced
+# into the session branch (docker/hal-prebuilt/ in the build context), and
+# docker/Dockerfile.camera COPYs from there — no network needed at image
+# build time. (Release assets were the first design, but the repo is private
+# and unauthenticated release downloads 404 inside `docker build`.)
 #
 # On failure the build log tail is emitted as ::error:: annotations so it is
 # readable through the checks API without the (unreachable) log blob store.
@@ -19,9 +18,8 @@ on:
       - '.github/workflows/hal.yml'
   workflow_dispatch:
 
-# Serialise whole runs: overlapping runs used to --clobber the same release
-# assets (delete-then-upload) while the other run's image build was still
-# downloading them → transient 404s. Queued, not cancelled.
+# Serialise whole runs so concurrent runs don't race on hal-assets pushes.
+# Queued, not cancelled.
 concurrency:
   group: hal-${{ github.ref }}
   cancel-in-progress: false
@@ -68,50 +66,56 @@ jobs:
           test -f out/mic.dex
           head -c 4 out/bin/hw/android.hardware.camera.provider-holtdroid | od -c | head -1
 
-      - name: Publish to release hal-v1
+      - name: Publish assets to hal-assets branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          mkdir -p pub
-          cp out/bin/hw/android.hardware.camera.provider-holtdroid "pub/libcamera-provider-${{ matrix.arch }}"
-          cp out/mic.dex pub/mic.dex
-          cd pub
-          sha256sum "libcamera-provider-${{ matrix.arch }}" mic.dex > "SHA256SUMS-${{ matrix.arch }}"
-          # create-or-get, tolerating a race with the other matrix job
-          for i in $(seq 1 12); do
-            if gh release view hal-v1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
-            gh release create hal-v1 --repo "$GITHUB_REPOSITORY" \
-              --title "Phase 2 camera HAL assets" \
-              --notes "Built by .github/workflows/hal.yml from the vendored docker/camera sources (Apache-2.0, see docker/camera/README.md). docker/Dockerfile.camera fetches these by tag and verifies SHA256SUMS-<arch>." \
-              && break
-            sleep 5
-          done
-          gh release view hal-v1 --repo "$GITHUB_REPOSITORY" >/dev/null
-          # retry: both matrix jobs --clobber mic.dex at nearly the same
-          # moment and the loser can 422 for a few seconds
+          # 1. drop this job's assets into the MAIN checkout too — the
+          #    validate step builds the image from this context afterwards
+          mkdir -p "docker/hal-prebuilt/${{ matrix.arch }}"
+          cp out/bin/hw/android.hardware.camera.provider-holtdroid \
+             "docker/hal-prebuilt/${{ matrix.arch }}/libcamera-provider"
+          cp out/mic.dex docker/hal-prebuilt/mic.dex
+          # 2. push them to the hal-assets branch from a scratch clone so the
+          #    main checkout stays on the session branch (retry: both matrix
+          #    jobs push the same branch and can collide)
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           for i in $(seq 1 10); do
-            if gh release upload hal-v1 \
-                "libcamera-provider-${{ matrix.arch }}" mic.dex "SHA256SUMS-${{ matrix.arch }}" \
-                --clobber --repo "$GITHUB_REPOSITORY"; then
+            rm -rf /tmp/hal-assets
+            if git clone --quiet --depth1 --branch hal-assets "$url" /tmp/hal-assets 2>/dev/null; then
+              true
+            else
+              mkdir -p /tmp/hal-assets
+              git -C /tmp/hal-assets init -q
+              git -C /tmp/hal-assets remote add origin "$url"
+              git -C /tmp/hal-assets checkout -qb hal-assets
+            fi
+            mkdir -p "/tmp/hal-assets/docker/hal-prebuilt/${{ matrix.arch }}"
+            cp "docker/hal-prebuilt/${{ matrix.arch }}/libcamera-provider" \
+               "/tmp/hal-assets/docker/hal-prebuilt/${{ matrix.arch }}/libcamera-provider"
+            cp docker/hal-prebuilt/mic.dex /tmp/hal-assets/docker/hal-prebuilt/mic.dex
+            git -C /tmp/hal-assets add -f docker/hal-prebuilt
+            if git -C /tmp/hal-assets diff --cached --quiet; then
+              echo "hal-assets already up to date"
               break
             fi
-            echo "::warning::upload attempt $i failed; retrying"
+            git -C /tmp/hal-assets \
+              -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -qm "hal assets ${{ matrix.arch }} from ${GITHUB_SHA::12}"
+            if git -C /tmp/hal-assets push -q origin HEAD:hal-assets; then
+              break
+            fi
+            echo "::warning::hal-assets push attempt $i failed; retrying"
             sleep 4
           done
-          assets=$(gh release view hal-v1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
-          echo "release assets: $assets"
-          for need in "libcamera-provider-${{ matrix.arch }}" mic.dex "SHA256SUMS-${{ matrix.arch }}"; do
-            if ! printf '%s\n' "$assets" | grep -qx "$need"; then
-              echo "::error::missing asset $need after upload; have: $assets"
-              exit 1
-            fi
-          done
+          git ls-remote origin refs/heads/hal-assets
 
-      # Builds the COMPLETE image (fetch path included) so bugs in stages the
-      # camera-artifacts target never touches — like hal-fetch — fail here,
-      # not on the server box. Foreign-arch images are stored, not run.
-      - name: Validate full image build (fetch path)
+      # Builds the COMPLETE image from this context — exactly what the server
+      # box will do — so fetch/COPY/strip bugs fail here, not on the box.
+      # Foreign-arch images are stored, not run.
+      - name: Validate full image build
         run: |
           docker buildx build -f docker/Dockerfile.camera \
             --platform "${{ matrix.platform }}" \
