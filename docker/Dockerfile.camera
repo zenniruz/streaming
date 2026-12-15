@@ -197,9 +197,13 @@ COPY --from=redroid /vendor/build.prop /in/
 COPY --from=ndk /ndk_translation.prop /ndk.prop
 RUN set -eux; \
     mkdir /out; \
-    grep -v '^ro.dalvik.vm.native.bridge=' /in/build.prop > /out/build.prop; \
-    echo 'ro.dalvik.vm.native.bridge=libndk_translation.so' >> /out/build.prop; \
+    grep -v -E '^(ro\.dalvik\.vm\.native\.bridge|ro\.dalvik\.vm\.isa\.arm|ro\.dalvik\.vm\.isa\.arm64)=' /in/build.prop > /out/build.prop; \
+    { echo 'ro.dalvik.vm.native.bridge=libndk_translation.so'; \
+      echo 'ro.dalvik.vm.isa.arm=x86'; \
+      echo 'ro.dalvik.vm.isa.arm64=x86_64'; } >> /out/build.prop; \
     test "$(grep -c '^ro.dalvik.vm.native.bridge=libndk_translation.so$' /out/build.prop)" = 1; \
+    test "$(grep -c '^ro.dalvik.vm.isa.arm=x86$' /out/build.prop)" = 1; \
+    test "$(grep -c '^ro.dalvik.vm.isa.arm64=x86_64$' /out/build.prop)" = 1; \
     if [ -s /ndk.prop ]; then cat /ndk.prop >> /out/build.prop; fi
 
 # ---- final image -----------------------------------------------------------
