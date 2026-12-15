@@ -1,7 +1,11 @@
 # Builds the Phase 2 camera HAL + mic helper natively (GitHub's amd64
-# runners — no qemu), for BOTH Android image arches, then publishes them as
-# release assets. docker/Dockerfile.camera fetches release assets by tag and
-# verifies SHA256SUMS — the server box never compiles anything.
+# runners — no qemu), for BOTH Android image arches, and publishes the
+# outputs directly to the release hal-v1 (per-arch SHA256SUMS).
+# docker/Dockerfile.camera fetches release assets by tag and verifies the
+# sums — the server box never compiles anything.
+#
+# No actions/upload-artifact: the account's artifact storage quota is
+# exhausted; release assets are the transport instead.
 #
 # On failure the build log tail is emitted as ::error:: annotations so it is
 # readable through the checks API without the (unreachable) log blob store.
@@ -26,6 +30,8 @@ jobs:
             arch: amd64
           - platform: linux/arm64
             arch: arm64
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -55,40 +61,26 @@ jobs:
           test -f out/mic.dex
           head -c 4 out/bin/hw/android.hardware.camera.provider-holtdroid | od -c | head -1
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: hal-${{ matrix.arch }}
-          path: out/
-          if-no-files-found: error
-
-  release:
-    needs: [build]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-
-      - name: Assemble and publish release hal-v1
+      - name: Publish to release hal-v1
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eux
-          mkdir rel
-          cp artifacts/hal-amd64/bin/hw/android.hardware.camera.provider-holtdroid rel/libcamera-provider-amd64
-          cp artifacts/hal-arm64/bin/hw/android.hardware.camera.provider-holtdroid rel/libcamera-provider-arm64
-          cmp artifacts/hal-amd64/mic.dex artifacts/hal-arm64/mic.dex
-          cp artifacts/hal-amd64/mic.dex rel/mic.dex
-          cd rel
-          sha256sum libcamera-provider-amd64 libcamera-provider-arm64 mic.dex > SHA256SUMS
-          if gh release view hal-v1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload hal-v1 libcamera-provider-amd64 libcamera-provider-arm64 mic.dex SHA256SUMS \
-              --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create hal-v1 libcamera-provider-amd64 libcamera-provider-arm64 mic.dex SHA256SUMS \
-              --repo "$GITHUB_REPOSITORY" \
+          mkdir -p pub
+          cp out/bin/hw/android.hardware.camera.provider-holtdroid "pub/libcamera-provider-${{ matrix.arch }}"
+          cp out/mic.dex pub/mic.dex
+          cd pub
+          sha256sum "libcamera-provider-${{ matrix.arch }}" mic.dex > "SHA256SUMS-${{ matrix.arch }}"
+          # create-or-get, tolerating a race with the other matrix job
+          for i in $(seq 1 12); do
+            if gh release view hal-v1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
+            gh release create hal-v1 --repo "$GITHUB_REPOSITORY" \
               --title "Phase 2 camera HAL assets" \
-              --notes "Built by .github/workflows/hal.yml from the vendored docker/camera sources (Apache-2.0). docker/Dockerfile.camera fetches these by tag and verifies SHA256SUMS."
-          fi
+              --notes "Built by .github/workflows/hal.yml from the vendored docker/camera sources (Apache-2.0, see docker/camera/README.md). docker/Dockerfile.camera fetches these by tag and verifies SHA256SUMS-<arch>." \
+              && break
+            sleep 5
+          done
+          gh release view hal-v1 --repo "$GITHUB_REPOSITORY" >/dev/null
+          gh release upload hal-v1 \
+            "libcamera-provider-${{ matrix.arch }}" mic.dex "SHA256SUMS-${{ matrix.arch }}" \
+            --clobber --repo "$GITHUB_REPOSITORY"
