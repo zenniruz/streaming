@@ -39,7 +39,7 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --build-arg HAL_ARCH="${{ matrix.arch }}" \
             --target camera-artifacts \
-            --output "type=local,dest=out" 2>&1 | tee build.log
+            --output "type=local,dest=out" . 2>&1 | tee build.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
             echo "::error::=== HAL build failed (${{ matrix.arch }}), log tail ==="
