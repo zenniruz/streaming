@@ -1,0 +1,354 @@
+'use strict';
+/**
+ * Phase 2 device feeders — host ffmpeg ↔ Android abstract sockets via adb.
+ *
+ * CAMERA (provider connects OUT to us):
+ *   adb reverse localabstract:holtdroid-camera tcp:17301
+ *   The AIDL camera provider sends "<w> <h> <fps>\n" and then reads raw I420
+ *   frames; adbd tunnels its connection to our TCP server, which answers with
+ *   ffmpeg output of the uploaded video (looping, scaled+cropped to the exact
+ *   stream size the app asked for). With no listener the HAL serves SMPTE
+ *   color bars — useful as the "camera exists" milestone.
+ *
+ * MIC (we connect IN to the helper):
+ *   Mic.java (app_process, started below) listens on LocalServerSocket
+ *   @streaming-mic and writes a1-byte handshake; we push stereo 48 kHz s16le
+ *   PCM (the format its AudioTrack source expects). Files loop via ffmpeg;
+ *   live browser PCM plugs into the same socket later.
+ *
+ * Both abstract sockets live in the container's network namespace; adb's
+ * forward/reverse rules bridge them to loopback TCP on the host — no nsenter.
+ */
+const net = require('net');
+const fs = require('fs');
+const { spawn, spawnSync } = require('child_process');
+
+const ADB = process.env.ADB_BIN || 'adb';
+const SERIAL = process.env.REDROID_SERIAL || '127.0.0.1:5555';
+const CAM_PORT = parseInt(process.env.DEVICE_CAM_PORT || '17301', 10);
+const MIC_PORT = parseInt(process.env.DEVICE_MIC_PORT || '17302', 10);
+const CAM_SOCKET = 'holtdroid-camera'; // must match docker/camera/hal.cpp kFeed
+const MIC_SOCKET = 'streaming-mic'; // argv[0] passed to Mic.java
+const MIC_DEX = '/vendor/etc/mic.dex';
+
+function adbSync(args, timeout = 8000) {
+  try {
+    return spawnSync(ADB, ['-s', SERIAL, ...args], { encoding: 'utf8', timeout });
+  } catch (err) {
+    return { stdout: '', stderr: String(err), status: -1 };
+  }
+}
+
+function hasBin(name) {
+  try {
+    return spawnSync('which', [name], { stdio: 'ignore' }).status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function sleepSync(sec) {
+  spawnSync('sleep', [String(sec)], { stdio: 'ignore' });
+}
+
+/* ------------------------------------------------------------------ adb --- */
+let adbCache = { at: 0, ok: false };
+function adbOk() {
+  const now = Date.now();
+  if (now - adbCache.at < 5000) return adbCache.ok;
+  const r = adbSync(['get-state'], 4000);
+  adbCache = { at: now, ok: (r.stdout || '').trim() === 'device' };
+  return adbCache.ok;
+}
+
+let rooted = false;
+function ensureRoot() {
+  if (rooted) return;
+  const id = adbSync(['shell', 'id'], 5000);
+  if (/uid=0/.test(id.stdout || '')) {
+    rooted = true;
+    return;
+  }
+  spawnSync(ADB, ['root'], { timeout: 5000 });
+  spawnSync(ADB, ['connect', SERIAL], { timeout: 5000 });
+  for (let i = 0; i < 10; i++) {
+    sleepSync(1);
+    const r = adbSync(['shell', 'id'], 5000);
+    if (/uid=0/.test(r.stdout || '')) {
+      rooted = true;
+      adbCache = { at: 0, ok: false }; // adbd restarted — re-probe
+      return;
+    }
+  }
+  throw new Error('adb root failed — needed to register the microphone AudioPolicy');
+}
+
+/* --------------------------------------------------------------- camera --- */
+const CAM = { server: null, ffmpeg: null, conns: new Set(), file: null, startedAt: 0, log: '', last: null };
+
+function spawnCameraFfmpeg(src, w, h, fps, sock) {
+  if (CAM.ffmpeg) {
+    try { CAM.ffmpeg.kill('SIGKILL'); } catch { /* already dead */ }
+  }
+  const vf = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},format=yuv420p`;
+  const ff = spawn(
+    'ffmpeg',
+    ['-hide_banner', '-loglevel', 'error', '-stream_loop', '-1', '-re', '-i', src,
+     '-vf', vf, '-r', String(fps), '-f', 'rawvideo', '-'],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  ff.stderr.on('data', (d) => { CAM.log = (CAM.log + d.toString()).slice(-2000); });
+  ff.stdout.pipe(sock);
+  ff.on('exit', () => {
+    try { sock.end(); } catch { /* closed */ }
+    if (CAM.ffmpeg === ff) CAM.ffmpeg = null;
+  });
+  CAM.ffmpeg = ff;
+  CAM.last = { w: +w, h: +h, fps: +fps, at: Date.now() };
+}
+
+function startCamera(srcFile) {
+  if (!hasBin('ffmpeg')) throw new Error('ffmpeg not installed on host');
+  if (!fs.existsSync(srcFile)) throw new Error('uploaded video not found');
+  if (!adbOk()) throw new Error(`adb not connected at ${SERIAL} — is redroid running?`);
+  stopCamera();
+
+  const rev = adbSync(['reverse', `localabstract:${CAM_SOCKET}`, `tcp:${CAM_PORT}`], 5000);
+  if (rev.status !== 0) throw new Error(`adb reverse failed: ${(rev.stderr || rev.stdout || '').trim()}`);
+
+  const server = net.createServer((sock) => {
+    let buf = Buffer.alloc(0);
+    const onHandshake = (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const nl = buf.indexOf(0x0a);
+      if (nl < 0) return;
+      sock.removeListener('data', onHandshake);
+      const m = buf.slice(0, nl).toString().match(/^(\d+) (\d+) (\d+)/);
+      if (!m) {
+        sock.destroy();
+        return;
+      }
+      spawnCameraFfmpeg(srcFile, m[1], m[2], m[3], sock);
+    };
+    sock.on('data', onHandshake);
+    sock.on('error', () => { /* HAL dropped */ });
+    CAM.conns.add(sock);
+    sock.on('close', () => {
+      CAM.conns.delete(sock);
+      if (CAM.ffmpeg) {
+        try { CAM.ffmpeg.kill('SIGKILL'); } catch { /* already dead */ }
+        CAM.ffmpeg = null;
+      }
+    });
+  });
+  server.on('error', (err) => {
+    CAM.log = (CAM.log + `server: ${err.message}\n`).slice(-2000);
+  });
+  server.listen(CAM_PORT, '127.0.0.1', () => {
+    CAM.server = server;
+    CAM.file = srcFile;
+    CAM.startedAt = Date.now();
+    CAM.log = '';
+    CAM.last = null;
+  });
+  // listen() is async but errors surface via 'error'; assume bound (same tick
+  // for loopback) — status reads CAM.server which we set in the callback.
+  return { port: CAM_PORT };
+}
+
+function stopCamera() {
+  for (const c of [...CAM.conns]) {
+    try { c.destroy(); } catch { /* noop */ }
+  }
+  CAM.conns.clear();
+  if (CAM.ffmpeg) {
+    try { CAM.ffmpeg.kill('SIGKILL'); } catch { /* noop */ }
+    CAM.ffmpeg = null;
+  }
+  if (CAM.server) {
+    try { CAM.server.close(); } catch { /* noop */ }
+    CAM.server = null;
+  }
+  adbSync(['reverse', '--remove', `localabstract:${CAM_SOCKET}`], 4000);
+  CAM.file = null;
+  CAM.startedAt = 0;
+  CAM.last = null;
+  return true;
+}
+
+/* ------------------------------------------------------------------ mic --- */
+const MIC = { helper: null, sock: null, ffmpeg: null, file: null, startedAt: 0, log: '' };
+
+function helperAlive() {
+  return !!(MIC.helper && MIC.helper.exitCode === null);
+}
+
+function startHelper() {
+  if (helperAlive()) return;
+  ensureRoot();
+  const helper = spawn(
+    ADB,
+    ['-s', SERIAL, 'shell', `CLASSPATH=${MIC_DEX} app_process / Mic ${MIC_SOCKET}`],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  helper.stderr.on('data', (d) => { MIC.log = (MIC.log + d.toString()).slice(-2000); });
+  helper.stdout.on('data', (d) => { MIC.log = (MIC.log + d.toString()).slice(-2000); });
+  helper.on('exit', (code) => {
+    MIC.log = (MIC.log + `helper exited (${code})\n`).slice(-2000);
+    if (MIC.helper === helper) MIC.helper = null;
+  });
+  MIC.helper = helper;
+}
+
+function connectMicSocket(attempt, cb) {
+  const sock = net.connect(MIC_PORT, '127.0.0.1');
+  let handshaken = false;
+  sock.once('connect', () => {
+    // Mic.java writes one0 byte once its AudioTrack source is playing.
+    const onByte = (d) => {
+      if (d.length < 1) return;
+      sock.removeListener('data', onByte);
+      handshaken = true;
+      cb(sock);
+    };
+    sock.on('data', onByte);
+    setTimeout(() => {
+      if (!handshaken && !sock.destroyed) cb(sock); // no byte seen — try anyway
+    }, 1500);
+  });
+  sock.on('error', () => {
+    if (attempt < 12) setTimeout(() => connectMicSocket(attempt + 1, cb), 500);
+    else {
+      MIC.log = (MIC.log + 'mic socket unreachable (helper not listening?)\n').slice(-2000);
+      if (MIC.ffmpeg) {
+        try { MIC.ffmpeg.kill('SIGKILL'); } catch { /* noop */ }
+        MIC.ffmpeg = null;
+      }
+      MIC.file = null;
+      MIC.startedAt = 0;
+    }
+  });
+}
+
+function spawnMicFfmpeg(src, sock) {
+  if (MIC.ffmpeg) {
+    try { MIC.ffmpeg.kill('SIGKILL'); } catch { /* noop */ }
+  }
+  const ff = spawn(
+    'ffmpeg',
+    ['-hide_banner', '-loglevel', 'error', '-stream_loop', '-1', '-re', '-i', src,
+     '-f', 's16le', '-ar', '48000', '-ac', '2', '-'],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  ff.stderr.on('data', (d) => { MIC.log = (MIC.log + d.toString()).slice(-2000); });
+  ff.stdout.pipe(sock);
+  ff.on('exit', () => {
+    try { sock.end(); } catch { /* noop */ }
+    if (MIC.ffmpeg === ff) MIC.ffmpeg = null;
+  });
+  MIC.ffmpeg = ff;
+}
+
+function startMic(srcFile) {
+  if (!hasBin('ffmpeg')) throw new Error('ffmpeg not installed on host');
+  if (!fs.existsSync(srcFile)) throw new Error('recording not found');
+  if (!adbOk()) throw new Error(`adb not connected at ${SERIAL} — is redroid running?`);
+  stopMic();
+
+  startHelper();
+  const fwd = adbSync(['forward', `tcp:${MIC_PORT}`, `localabstract:${MIC_SOCKET}`], 5000);
+  if (fwd.status !== 0) throw new Error(`adb forward failed: ${(fwd.stderr || fwd.stdout || '').trim()}`);
+
+  connectMicSocket(0, (sock) => {
+    MIC.sock = sock;
+    sock.on('error', () => { /* helper went away */ });
+    sock.on('close', () => {
+      if (MIC.ffmpeg) {
+        try { MIC.ffmpeg.kill('SIGKILL'); } catch { /* noop */ }
+        MIC.ffmpeg = null;
+      }
+      if (MIC.sock === sock) MIC.sock = null;
+    });
+    spawnMicFfmpeg(srcFile, sock);
+  });
+  MIC.file = srcFile;
+  MIC.startedAt = Date.now();
+  MIC.log = '';
+  return { port: MIC_PORT };
+}
+
+function stopMic() {
+  if (MIC.ffmpeg) {
+    try { MIC.ffmpeg.kill('SIGKILL'); } catch { /* noop */ }
+    MIC.ffmpeg = null;
+  }
+  if (MIC.sock) {
+    try { MIC.sock.destroy(); } catch { /* noop */ }
+    MIC.sock = null;
+  }
+  if (MIC.helper) {
+    try { MIC.helper.kill('SIGKILL'); } catch { /* noop */ }
+    MIC.helper = null;
+  }
+  adbSync(['forward', '--remove', `tcp:${MIC_PORT}`], 4000);
+  MIC.file = null;
+  MIC.startedAt = 0;
+  return true;
+}
+
+/* --------------------------------------------------------------- status --- */
+const HAL = { at: 0, camera: false, mic: false };
+
+function getAndroidSide() {
+  const now = Date.now();
+  if (now - HAL.at > 60000) {
+    let camera = false;
+    let mic = false;
+    if (adbOk()) {
+      const lshal = adbSync(['shell', 'lshal', '-s'], 8000);
+      camera = /holtdroid/.test(lshal.stdout || '');
+      mic = adbSync(['shell', 'ls', MIC_DEX], 5000).status === 0;
+    }
+    HAL.at = now;
+    HAL.camera = camera;
+    HAL.mic = mic;
+  }
+  return {
+    cameraHal: HAL.camera,
+    micHal: HAL.mic,
+    reason: HAL.camera
+      ? 'AIDL camera provider holtdroid/0 registered + mic helper present (Phase 2 image)'
+      : 'camera provider not registered — build docker/Dockerfile.camera and set REDROID_TAG=phase2-13',
+  };
+}
+
+function getStatus() {
+  return {
+    adb: adbOk(),
+    camera: {
+      running: !!(CAM.server && CAM.file),
+      file: CAM.file,
+      startedAt: CAM.startedAt || null,
+      last: CAM.last,
+      port: CAM_PORT,
+      log: CAM.log.slice(-500),
+    },
+    mic: {
+      running: !!(MIC.file && (helperAlive() || MIC.ffmpeg)),
+      file: MIC.file,
+      startedAt: MIC.startedAt || null,
+      helper: helperAlive(),
+      port: MIC_PORT,
+      log: MIC.log.slice(-500),
+    },
+  };
+}
+
+module.exports = {
+  startCamera,
+  stopCamera,
+  startMic,
+  stopMic,
+  getStatus,
+  getAndroidSide,
+};

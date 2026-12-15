@@ -35,11 +35,12 @@
       <section class="studio">
         <div class="section-head">
           <h2>Media Studio</h2>
-          <span class="chip chip-warn" id="halChip">Phase 2: Android HAL</span>
+          <span class="chip chip-warn" id="halChip">Phase 2: image?</span>
         </div>
         <p class="muted">
           Prepare the media for your calls <em>before</em> you call — upload a video and record your voice here.
-          The host-side pipeline feeds a virtual camera device (<code>/dev/video0</code>) with your upload.
+          <strong>📱 Feed to device camera</strong> plays your upload inside Android as the phone's camera;
+          <strong>📱</strong> on a recording plays it into the Android microphone (both need the Phase 2 image).
         </p>
 
         <div class="studio-grid">
@@ -56,7 +57,8 @@
             <div class="progress" id="videoProgress" hidden><div></div></div>
             <ul class="filelist" id="videoList"></ul>
             <div class="feed-controls">
-              <button class="btn btn-primary" id="feedStartBtn" disabled>▶ Feed to virtual camera</button>
+              <button class="btn btn-primary" id="deviceFeedBtn" disabled>📱 Feed to device camera</button>
+              <button class="btn" id="feedStartBtn" disabled>▶ Host /dev/video0</button>
               <button class="btn" id="feedStopBtn" disabled>■ Stop</button>
             </div>
             <div class="mini-status" id="videoStatus">—</div>
@@ -71,22 +73,26 @@
             </div>
             <ul class="filelist" id="voiceList"></ul>
             <div class="mini-status" id="voiceStatus">—</div>
+            <div class="feed-controls">
+              <button class="btn" id="micStopBtn" hidden>■ Stop device mic</button>
+            </div>
             <p class="muted small">
               Recordings stay on your server (<code>data/media/voice</code>).
-              Play them on the host loopback to verify — feeding them into the
-              Android microphone is Phase 2 (no mic HAL in stock redroid yet).
+              <strong>📱</strong> plays one into the Android microphone for every
+              app (Phase 2 image); <strong>Host ▶</strong> verifies it on the server.
             </p>
           </div>
         </div>
 
         <div class="honesty" id="honesty">
-          <strong>How call media works today.</strong>
+          <strong>How call media works.</strong>
           Stock redroid ships <em>no camera HAL and no microphone HAL</em>
-          (upstream issues <a href="https://github.com/remote-android/redroid-doc/issues/174" target="_blank" rel="noreferrer">#174</a>,
-          <a href="https://github.com/remote-android/redroid-doc/issues/857" target="_blank" rel="noreferrer">#857</a>),
-          so apps see a black camera and silence — even though this host pipeline is live.
-          Phase 2 closes that gap with the v4l2 camera HAL + an audio socket daemon;
-          everything on this page is already built for it. Full details in the README.
+          (upstream <a href="https://github.com/remote-android/redroid-doc/issues/174" target="_blank" rel="noreferrer">#174</a>,
+          <a href="https://github.com/remote-android/redroid-doc/issues/857" target="_blank" rel="noreferrer">#857</a>).
+          This repo's Phase 2 image (<code>docker/Dockerfile.camera</code>) closes both gaps: an AIDL camera
+          provider (vendored from holtdroid, Apache-2.0) plus a mic AudioPolicy helper, fed by this page
+          over adb sockets. The chip above shows whether the running image has them; on stock redroid apps
+          still see color bars and silence. Full details in the README.
         </div>
       </section>
     </main>

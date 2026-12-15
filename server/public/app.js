@@ -177,12 +177,24 @@ let mediaStatus = null;
 
 function renderMedia(st) {
   mediaStatus = st;
+  // Phase 2 chip — whether the RUNNING image registered the HALs
+  const cam = st.androidSide && st.androidSide.cameraHal;
+  $('#halChip').textContent = cam ? 'Phase 2: camera + mic ✓' : 'Phase 2: image not built';
+  $('#halChip').className = cam ? 'chip chip-ok' : 'chip chip-warn';
   // video panel
   const feedOn = st.video.running;
+  const devOn = !!(st.device && st.device.camera.running);
   $('#feedStartBtn').disabled = !feedOn ? !(st.videos.length && st.ffmpeg && st.virtualCamera.present) : true;
-  $('#feedStopBtn').disabled = !feedOn;
+  $('#deviceFeedBtn').disabled = devOn ? true : !(st.videos.length && st.ffmpeg);
+  $('#feedStopBtn').disabled = !(feedOn || devOn);
   const vs = $('#videoStatus');
-  if (feedOn) {
+  if (devOn) {
+    const l = st.device.camera.last;
+    vs.className = 'mini-status ok';
+    vs.textContent =
+      `● Feeding ${st.device.camera.file} → device camera` +
+      (l ? ` (${l.w}×${l.h}@${l.fps})` : ' — open any app camera to see it');
+  } else if (feedOn) {
     vs.className = 'mini-status ok';
     vs.textContent = `● Feeding ${st.video.file} → ${st.virtualCamera.device}`;
   } else if (!st.ffmpeg) {
@@ -201,20 +213,27 @@ function renderMedia(st) {
         <span class="fname">🎬 ${f.name}</span>
         <span class="fmeta">${fmtSize(f.size)}</span>
         <span class="fact">
-          <button class="btn btn-small" data-feed="${f.name}">Feed</button>
+          <button class="btn btn-small" data-dfeed="${f.name}">📱</button>
+          <button class="btn btn-small" data-feed="${f.name}">Host</button>
           <button class="btn btn-small" data-preview="${f.name}">▶</button>
         </span>
       </li>`
     )
     .join('');
   $$('#videoList [data-feed]').forEach((b) => b.addEventListener('click', () => feedVideo(b.dataset.feed)));
+  $$('#videoList [data-dfeed]').forEach((b) => b.addEventListener('click', () => feedDeviceVideo(b.dataset.dfeed)));
   $$('#videoList [data-preview]').forEach((b) =>
     b.addEventListener('click', () => window.open(`/media-files/video/${encodeURIComponent(b.dataset.preview)}`, '_blank'))
   );
 
   // voice panel
   const vo = $('#voiceStatus');
-  if (st.voice.running) {
+  const micOn = !!(st.device && st.device.mic.running);
+  $('#micStopBtn').hidden = !micOn;
+  if (micOn) {
+    vo.className = 'mini-status ok';
+    vo.textContent = `● Playing ${st.device.mic.file} into device mic`;
+  } else if (st.voice.running) {
     vo.className = 'mini-status ok';
     vo.textContent = `● Playing ${st.voice.file} on host`;
   } else {
@@ -227,6 +246,7 @@ function renderMedia(st) {
         <span class="fname">🎙 ${f.name}</span>
         <span class="fmeta">${fmtSize(f.size)}</span>
         <span class="fact">
+          <button class="btn btn-small" data-vfeed="${f.name}">📱</button>
           <button class="btn btn-small" data-vplay="${f.name}">Host ▶</button>
           <button class="btn btn-small" data-vpreview="${f.name}">Web ▶</button>
         </span>
@@ -234,6 +254,7 @@ function renderMedia(st) {
     )
     .join('');
   $$('#voiceList [data-vplay]').forEach((b) => b.addEventListener('click', () => voicePlay(b.dataset.vplay)));
+  $$('#voiceList [data-vfeed]').forEach((b) => b.addEventListener('click', () => feedDeviceMic(b.dataset.vfeed)));
   $$('#voiceList [data-vpreview]').forEach((b) =>
     b.addEventListener('click', () => new Audio(`/media-files/voice/${encodeURIComponent(b.dataset.vpreview)}`).play().catch(() => toast('preview failed')))
   );
@@ -302,15 +323,46 @@ async function feedVideo(name) {
     refreshMedia();
   }
 }
+async function feedDeviceVideo(name) {
+  try {
+    const r = await jpost('/api/media/device/feed', { file: name });
+    renderMedia(r.status);
+    toast('Feeding video to the device camera — open any app camera to see it');
+  } catch (err) {
+    toast(err.message, 6000);
+    refreshMedia();
+  }
+}
+async function feedDeviceMic(name) {
+  try {
+    const r = await jpost('/api/media/mic/feed', { file: name });
+    renderMedia(r.status);
+    toast('Playing into the device microphone — start any app recording to hear it');
+  } catch (err) {
+    toast(err.message, 6000);
+    refreshMedia();
+  }
+}
 $('#feedStartBtn').addEventListener('click', () => {
   const first = mediaStatus && mediaStatus.videos[0];
   if (first) feedVideo(first.name);
 });
+$('#deviceFeedBtn').addEventListener('click', () => {
+  const first = mediaStatus && mediaStatus.videos[0];
+  if (first) feedDeviceVideo(first.name);
+});
 $('#feedStopBtn').addEventListener('click', async () => {
   try {
-    const r = await jpost('/api/media/video/stop');
-    renderMedia(r.status);
+    const [a, b] = await Promise.all([jpost('/api/media/video/stop'), jpost('/api/media/device/stop')]);
+    renderMedia(b.status || a.status);
     toast('Feed stopped');
+  } catch (err) { toast(err.message); }
+});
+$('#micStopBtn').addEventListener('click', async () => {
+  try {
+    const r = await jpost('/api/media/mic/stop');
+    renderMedia(r.status);
+    toast('Device mic feed stopped');
   } catch (err) { toast(err.message); }
 });
 async function voicePlay(name) {

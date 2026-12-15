@@ -1,0 +1,113 @@
+# syntax=docker/dockerfile:1
+# =============================================================================
+# Phase 2 image: stock redroid + AIDL camera provider + microphone helper.
+#
+#   docker build -f docker/Dockerfile.camera -t redroid/redroid:phase2-13 .
+#
+# What this adds on top of stock redroid/redroid:13.0.0-latest (PLAIN base —
+# multi-arch with 32-bit ARM, so Zangi keeps installing):
+#   * /vendor/bin/hw/android.hardware.camera.provider-holtdroid
+#       AIDL camera provider (ICameraProvider/holtdroid/0) — one back camera,
+#       apps see FEATURE_CAMERA. Frames come from whoever listens on the
+#       abstract socket @holtdroid-camera (see server/lib/devicefeed.js);
+#       without a listener the HAL serves SMPTE color bars (still proves the
+#       camera exists). Vendored from holtdroid/holtdroid-redroid (Apache-2.0,
+#       docker/camera/README.md).
+#   * /vendor/etc/mic.dex — Mic.java helper (app_process) that registers an
+#       AudioPolicy loopback so every app recording hears PCM pushed to the
+#       abstract socket @streaming-mic.
+#   * handheld_core_hardware.xml without android.hardware.bluetooth — redroid's
+#       simulated BT HAL crash-loops on Android 13/14; holtdroid ships these
+#       images BT-free so boot stays clean (Bluetooth is not needed here).
+#
+# Android 13 chosen deliberately: it still has OMX software encoders (the
+# stream keeps working exactly like stock 12) while gaining the AIDL camera
+# provider era (13+). Build needs qemu-x86_64 binfmt on arm64 hosts because
+# the Android NDK ships x86_64-only:
+#   docker run --privileged --rm tonistiigi/binfmt --install amd64
+# =============================================================================
+ARG REDROID_IMAGE=docker.io/redroid/redroid:13.0.0-latest
+FROM ${REDROID_IMAGE} AS redroid
+
+# ---- camera provider binary (NDK is x86_64-only → build stage is amd64) ----
+FROM --platform=linux/amd64 docker.io/library/debian:trixie-slim AS camera-build
+ARG TARGETARCH
+ARG NDK=r28c
+ARG NDK_SHA1=a7b54a5de87fecd125a17d54f73c446199e72a64
+ARG BUILD_TOOLS_ZIP=build-tools_r35_linux.zip
+ARG BUILD_TOOLS_SHA256=bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88
+ARG AOSP_TAG=android-15.0.0_r1
+ARG INTERFACES_COMMIT=488942f82bd1bc9ad1cb65a02c71421dc3a6a3d6
+ARG MEDIA_COMMIT=0287f16fc74c607c04a9570ee3ae914e1285cd2c
+ARG NATIVE_COMMIT=f7274fca5e36082674740bc6c976f73c4578d009
+ARG CORE_COMMIT=fc7bc8c4bfb4c6095e34ea784509dae56f25b486
+ARG STB_COMMIT=003501f6d7a8668ce8b6d875e34dd97ad0d5d5b5
+ARG STB_SHA256=cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl unzip git default-jdk-headless \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /w
+RUN set -eux; \
+    curl -fsSLo ndk.zip "https://dl.google.com/android/repository/android-ndk-$NDK-linux.zip"; \
+    echo "$NDK_SHA1  ndk.zip" | sha1sum -c -; \
+    unzip -q ndk.zip; mv "android-ndk-$NDK" ndk; rm ndk.zip; \
+    curl -fsSLo bt.zip "https://dl.google.com/android/repository/$BUILD_TOOLS_ZIP"; \
+    echo "$BUILD_TOOLS_SHA256  bt.zip" | sha256sum -c -; \
+    unzip -q bt.zip 'android-15/aidl' 'android-15/d8' 'android-15/lib64/*'; \
+    mv android-15 build-tools; rm bt.zip; \
+    git clone -q --depth 1 --filter=blob:none --sparse --branch "$AOSP_TAG" https://android.googlesource.com/platform/hardware/interfaces hardware-interfaces; \
+    test "$(git -C hardware-interfaces rev-parse HEAD)" = "$INTERFACES_COMMIT"; \
+    git -C hardware-interfaces sparse-checkout set camera/provider/aidl camera/device/aidl camera/common/aidl camera/metadata/aidl \
+      graphics/common/aidl common/aidl common/fmq/aidl; \
+    git clone -q --depth 1 --filter=blob:none --sparse --branch "$AOSP_TAG" https://android.googlesource.com/platform/system/media media; \
+    test "$(git -C media rev-parse HEAD)" = "$MEDIA_COMMIT"; \
+    git -C media sparse-checkout set camera private/camera; \
+    git clone -q --depth 1 --filter=blob:none --sparse --branch "$AOSP_TAG" https://android.googlesource.com/platform/frameworks/native native; \
+    test "$(git -C native rev-parse HEAD)" = "$NATIVE_COMMIT"; \
+    git -C native sparse-checkout set libs/binder/ndk/include_cpp libs/binder/ndk/include_platform libs/binder/ndk/include_ndk libs/nativewindow/include; \
+    git clone -q --depth 1 --filter=blob:none --sparse --branch "$AOSP_TAG" https://android.googlesource.com/platform/system/core core; \
+    test "$(git -C core rev-parse HEAD)" = "$CORE_COMMIT"; \
+    git -C core sparse-checkout set libcutils/include/cutils; \
+    mkdir -p src; \
+    curl -fsSLo src/stb_image_write.h "https://raw.githubusercontent.com/nothings/stb/$STB_COMMIT/stb_image_write.h"; \
+    echo "$STB_SHA256  src/stb_image_write.h" | sha256sum -c -
+COPY docker/camera/hal.cpp /w/src/
+COPY docker/camera/include/ /w/src/include/
+COPY docker/camera/build.sh /w/
+RUN sh /w/build.sh compile
+COPY --from=redroid /system/lib64/libbinder_ndk.so /system/lib64/libnativewindow.so /system/lib64/liblog.so /w/lib/
+RUN sh /w/build.sh link
+# Mic helper: Mic.java is pure reflection (no android.jar needed). javac
+# targets classfile 52 so d8 r35 accepts it regardless of the JDK version.
+COPY docker/camera/Mic.java /w/mic/
+RUN set -eux; \
+    mkdir -p /out; \
+    javac --release 8 -d /w/mic /w/mic/Mic.java; \
+    /w/build-tools/d8 --output /w/mic /w/mic/Mic.class; \
+    cp /w/mic/classes.dex /out/mic.dex
+
+# ---- the4 files that turn stock redroid into a camera-capable device ------
+FROM scratch AS camera-on
+COPY --from=camera-build /out/bin/ /bin/
+COPY docker/camera/android.hardware.camera.provider-holtdroid.rc /etc/init/
+COPY docker/camera/android.hardware.camera.provider-holtdroid.xml /etc/vintf/manifest/
+COPY docker/camera/android.hardware.camera.xml /etc/permissions/
+
+# ---- strip the bluetooth feature (BT HAL crash-loops on Android 13/14) ----
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim AS bluetooth-off-build
+COPY --from=redroid /vendor/etc/permissions/handheld_core_hardware.xml /in/
+RUN set -eux; \
+    mkdir /out; \
+    grep -qx '    <feature name="android.hardware.bluetooth" />' /in/handheld_core_hardware.xml; \
+    grep -vx '    <feature name="android.hardware.bluetooth" />' /in/handheld_core_hardware.xml > /out/handheld_core_hardware.xml; \
+    if grep -q 'android.hardware.bluetooth"' /out/handheld_core_hardware.xml; then exit 1; fi
+FROM scratch AS bluetooth-off
+COPY --from=bluetooth-off-build /out/ /
+
+# ---- final image -----------------------------------------------------------
+FROM redroid
+COPY --from=camera-on --chown=0:0 / /vendor/
+COPY --from=bluetooth-off --chown=0:0 /handheld_core_hardware.xml /vendor/etc/permissions/handheld_core_hardware.xml
+COPY --from=camera-build --chown=0:0 /out/mic.dex /vendor/etc/mic.dex
+LABEL org.opencontainers.image.source="https://github.com/zenniruz/streaming" \
+      org.opencontainers.image.description="redroid 13 + holtdroid AIDL camera provider + mic helper (Apache-2.0, see docker/camera/README.md)"

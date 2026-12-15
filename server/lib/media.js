@@ -1,21 +1,22 @@
 'use strict';
 /**
- * Media Studio pipeline (prototype).
+ * Media Studio pipeline.
  *
- *  VIDEO: uploaded file -> ffmpeg -> /dev/video0 (v4l2loopback virtual camera)
- *  VOICE: browser recording -> stored on disk -> optional host playback
+ *  HOST (legacy): uploaded file -> ffmpeg -> /dev/video0 (v4l2loopback)
+ *  VOICE:         browser recording -> stored on disk -> host playback
+ *  DEVICE (Phase 2): file -> ffmpeg -> adb socket bridge (devicefeed.js)
+ *      camera: @holtdroid-camera  <- AIDL provider in the Phase 2 image
+ *      mic:    @streaming-mic    <- Mic.java AudioPolicy loopback
  *
- * Honest status: these are HOST-side pipelines. Stock redroid currently has no
- * Android camera HAL and no microphone HAL (see redroid-doc issues #174/#857),
- * so the apps inside Android cannot see the virtual camera/mic YET. This
- * module implements everything up to the container boundary so Phase 2 (a
- * redroid build with the v4l2 camera HAL + audio socket daemon) only has to
- * close that last gap. See README → "Calls, camera & microphone".
+ * The device paths need the Phase 2 image (docker/Dockerfile.camera,
+ * REDROID_TAG=phase2-13). getStatus().androidSide reports whether those HALs
+ * are actually registered inside Android — the UI chip reads it.
  */
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const config = require('./config');
+const devicefeed = require('./devicefeed');
 
 const MEDIA_DIR = config.paths.media;
 const VIDEO_DEVICE = process.env.VIDEO_DEVICE || '/dev/video0';
@@ -88,14 +89,9 @@ function getStatus() {
       files: listFiles('voice'),
     },
     videos: listFiles('video'),
-    // The hard truth, surfaced in the UI so nobody is misled:
-    androidSide: {
-      cameraHal: false,
-      micHal: false,
-      reason:
-        'stock redroid has no camera HAL and no microphone HAL yet ' +
-        '(redroid-doc #174, #857) — host pipeline is ready, Android exposure is Phase 2',
-    },
+    // Phase 2: what is actually registered inside Android right now
+    device: devicefeed.getStatus(),
+    androidSide: devicefeed.getAndroidSide(),
   };
 }
 
@@ -177,6 +173,27 @@ function stopVoicePlayback() {
   return true;
 }
 
+/* ---- Phase 2: device-side feeds (need the Phase 2 image) -------------- */
+function startDeviceVideoFeed(file) {
+  const src = safeJoin('video', file);
+  if (!fs.existsSync(src)) throw new Error('uploaded video not found');
+  return devicefeed.startCamera(src);
+}
+
+function stopDeviceVideoFeed() {
+  return devicefeed.stopCamera();
+}
+
+function startDeviceVoiceFeed(file) {
+  const src = safeJoin('voice', file);
+  if (!fs.existsSync(src)) throw new Error('recording not found');
+  return devicefeed.startMic(src);
+}
+
+function stopDeviceVoiceFeed() {
+  return devicefeed.stopMic();
+}
+
 module.exports = {
   ensureDirs,
   getStatus,
@@ -184,5 +201,9 @@ module.exports = {
   stopVideoFeed,
   startVoicePlayback,
   stopVoicePlayback,
+  startDeviceVideoFeed,
+  stopDeviceVideoFeed,
+  startDeviceVoiceFeed,
+  stopDeviceVoiceFeed,
   MEDIA_DIR,
 };

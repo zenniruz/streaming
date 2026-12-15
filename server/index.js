@@ -143,6 +143,35 @@ app.post('/api/media/voice/stop', (req, res) => {
   res.json({ ok: true, status: media.getStatus() });
 });
 
+// ---- Phase 2: device camera / device mic (need REDROID_TAG=phase2-13) ----
+app.post('/api/media/device/feed', (req, res) => {
+  try {
+    const r = media.startDeviceVideoFeed(req.body.file);
+    res.json({ ok: true, ...r, status: media.getStatus() });
+  } catch (err) {
+    res.status(400).json({ error: err.message, status: media.getStatus() });
+  }
+});
+
+app.post('/api/media/device/stop', (req, res) => {
+  media.stopDeviceVideoFeed();
+  res.json({ ok: true, status: media.getStatus() });
+});
+
+app.post('/api/media/mic/feed', (req, res) => {
+  try {
+    const r = media.startDeviceVoiceFeed(req.body.file);
+    res.json({ ok: true, ...r, status: media.getStatus() });
+  } catch (err) {
+    res.status(400).json({ error: err.message, status: media.getStatus() });
+  }
+});
+
+app.post('/api/media/mic/stop', (req, res) => {
+  media.stopDeviceVoiceFeed();
+  res.json({ ok: true, status: media.getStatus() });
+});
+
 // ---- static UI ------------------------------------------------------------
 app.use('/media-files', express.static(config.paths.media, { maxAge: '1h' }));
 app.use(express.static(config.paths.public, { index: 'index.html', maxAge: '5m' }));
