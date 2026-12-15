@@ -57,7 +57,7 @@ RUN set -eux; \
     unzip -q ndk.zip; mv "android-ndk-$NDK" ndk; rm ndk.zip; \
     curl -fsSLo bt.zip "https://dl.google.com/android/repository/$BUILD_TOOLS_ZIP"; \
     echo "$BUILD_TOOLS_SHA256  bt.zip" | sha256sum -c -; \
-    unzip -q bt.zip 'android-15/aidl' 'android-15/d8' 'android-15/lib64/*'; \
+    unzip -q bt.zip; \
     mv android-15 build-tools; rm bt.zip; \
     git clone -q --depth 1 --filter=blob:none --sparse --branch "$AOSP_TAG" https://android.googlesource.com/platform/hardware/interfaces hardware-interfaces; \
     test "$(git -C hardware-interfaces rev-parse HEAD)" = "$INTERFACES_COMMIT"; \
