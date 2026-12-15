@@ -86,7 +86,7 @@ jobs:
             mkdir -p /tmp/hal-assets
             git -C /tmp/hal-assets init -q
             git -C /tmp/hal-assets remote add origin "$url"
-            if git -C /tmp/hal-assets fetch -q --depth1 origin hal-assets 2>/dev/null; then
+            if git -C /tmp/hal-assets fetch -q --depth 1 origin hal-assets 2>/dev/null; then
               git -C /tmp/hal-assets checkout -qb hal-assets FETCH_HEAD
             else
               git -C /tmp/hal-assets checkout -qb hal-assets
@@ -112,7 +112,7 @@ jobs:
           done
           # hard verification: this job's arch must really be on the branch
           # (a bare ls-remote previously passed while the arch was missing)
-          git -C /tmp/hal-assets fetch -q --depth1 origin hal-assets
+          git -C /tmp/hal-assets fetch -q --depth 1 origin hal-assets
           if ! git -C /tmp/hal-assets ls-tree -r FETCH_HEAD \
               | grep -q "docker/hal-prebuilt/${{ matrix.arch }}/libcamera-provider"; then
             echo "::error::hal-assets is missing ${{ matrix.arch }}/libcamera-provider after publish"
