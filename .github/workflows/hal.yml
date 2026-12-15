@@ -81,9 +81,25 @@ jobs:
             sleep 5
           done
           gh release view hal-v1 --repo "$GITHUB_REPOSITORY" >/dev/null
-          gh release upload hal-v1 \
-            "libcamera-provider-${{ matrix.arch }}" mic.dex "SHA256SUMS-${{ matrix.arch }}" \
-            --clobber --repo "$GITHUB_REPOSITORY"
+          # retry: both matrix jobs --clobber mic.dex at nearly the same
+          # moment and the loser can 422 for a few seconds
+          for i in $(seq 1 10); do
+            if gh release upload hal-v1 \
+                "libcamera-provider-${{ matrix.arch }}" mic.dex "SHA256SUMS-${{ matrix.arch }}" \
+                --clobber --repo "$GITHUB_REPOSITORY"; then
+              break
+            fi
+            echo "::warning::upload attempt $i failed; retrying"
+            sleep 4
+          done
+          assets=$(gh release view hal-v1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          echo "release assets: $assets"
+          for need in "libcamera-provider-${{ matrix.arch }}" mic.dex "SHA256SUMS-${{ matrix.arch }}"; do
+            if ! printf '%s\n' "$assets" | grep -qx "$need"; then
+              echo "::error::missing asset $need after upload; have: $assets"
+              exit 1
+            fi
+          done
 
       # Builds the COMPLETE image (fetch path included) so bugs in stages the
       # camera-artifacts target never touches — like hal-fetch — fail here,
@@ -93,4 +109,12 @@ jobs:
           docker buildx build -f docker/Dockerfile.camera \
             --platform "${{ matrix.platform }}" \
             --build-arg HAL_ARCH="${{ matrix.arch }}" \
-            -t "phase2-test:${{ matrix.arch }}" --load .
+            -t "phase2-test:${{ matrix.arch }}" --load . 2>&1 | tee validate.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::=== full image validation failed (${{ matrix.arch }}), log tail ==="
+            tail -n 25 validate.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$rc"
+          fi
