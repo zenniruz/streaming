@@ -187,16 +187,19 @@ RUN set -eux; \
     fi
 
 # Point /vendor/build.prop at the new translator and append its version prop.
-# Only the bridge lib name changes — abilist, ro.dalvik.vm.isa.arm{,64} and
-# ro.enable.native.bridge.exec stay untouched so arm32 apps keep working.
+# The base's value varies across redroid13 builds (libnb.so on holtdroid's
+# pinned sha, plain 0 on the current one) — strip whatever is there and force
+# our line in /vendor/build.prop (vendor props win over /system). abilist,
+# ro.dalvik.vm.isa.arm{,64} and ro.enable.native.bridge.exec stay untouched
+# so arm32 apps keep working.
 FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim AS bridge
 COPY --from=redroid /vendor/build.prop /in/
 COPY --from=ndk /ndk_translation.prop /ndk.prop
 RUN set -eux; \
     mkdir /out; \
-    grep -q '^ro.dalvik.vm.native.bridge=libnb.so$' /in/build.prop; \
-    sed 's/^ro.dalvik.vm.native.bridge=libnb.so$/ro.dalvik.vm.native.bridge=libndk_translation.so/' /in/build.prop > /out/build.prop; \
-    grep -q '^ro.dalvik.vm.native.bridge=libndk_translation.so$' /out/build.prop; \
+    grep -v '^ro.dalvik.vm.native.bridge=' /in/build.prop > /out/build.prop; \
+    echo 'ro.dalvik.vm.native.bridge=libndk_translation.so' >> /out/build.prop; \
+    test "$(grep -c '^ro.dalvik.vm.native.bridge=libndk_translation.so$' /out/build.prop)" = 1; \
     if [ -s /ndk.prop ]; then cat /ndk.prop >> /out/build.prop; fi
 
 # ---- final image -----------------------------------------------------------
