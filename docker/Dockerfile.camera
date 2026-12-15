@@ -19,6 +19,11 @@
 #   * handheld_core_hardware.xml without android.hardware.bluetooth — redroid's
 #       simulated BT HAL crash-loops on Android 13/14; holtdroid ships these
 #       images BT-free so boot stays clean (Bluetooth is not needed here).
+#   * ARM native-bridge upgrade: stock libnb.so -> Google's libndk_translation
+#       (64- and 32-bit, extracted from the official x86_64 Android 13 system
+#       image; armeabi-v7a stays enabled so Zangi keeps working). Stock libnb
+#       renders plain UIs but breaks video-call pipelines (blank previews,
+#       GraphicBuffer/EGL failures in translated apps).
 #
 # Android 13 chosen deliberately: it still has OMX software encoders (the
 # stream keeps working exactly like stock 12) while gaining the AIDL camera
@@ -132,6 +137,68 @@ RUN set -eux; \
 FROM scratch AS bluetooth-off
 COPY --from=bluetooth-off-build /out/ /
 
+# ---- ARM native bridge: stock libnb -> libndk_translation (cuttlefish) ----
+# Stock redroid13 translates ARM apps through libnb.so, which is fine for
+# plain UIs but falls apart on video-call pipelines (GL/EGL, buffer alloc —
+# blank call screens in Zangi/Telegram before the camera is even opened).
+# holtdroid's images swap in Google's libndk_translation, extracted from the
+# official x86_64 Android 13 system image (same pins as holtdroid's build).
+# Unlike holtdroid we KEEP armeabi-v7a: they strip it (64-only philosophy),
+# but Zangi is a 32-bit-only APK and must keep running.
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim AS ndk
+ARG TARGETARCH
+ARG SYSTEM_IMAGE_ZIP=x86_64-33_r15.zip
+ARG SYSTEM_IMAGE_SHA1=966eadeb61cd888a79477851e51349eed103e5c8
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl unzip python3 e2fsprogs fdisk \
+    && rm -rf /var/lib/apt/lists/*
+COPY docker/lpunpack.py /usr/local/bin/lpunpack
+RUN set -eux; \
+    mkdir -p /out/system; \
+    : > /ndk_translation.prop; \
+    if [ "$TARGETARCH" = amd64 ]; then \
+      curl -fsSLo sys.zip "https://dl.google.com/android/repository/sys-img/google_apis/$SYSTEM_IMAGE_ZIP"; \
+      echo "$SYSTEM_IMAGE_SHA1  sys.zip" | sha1sum -c -; \
+      unzip -q sys.zip x86_64/system.img; \
+      rm sys.zip; \
+      lpunpack x86_64/system.img system system.ext4; \
+      rm -r x86_64; \
+      mkdir -p /out/system/lib64 /out/system/lib /out/system/bin /out/system/etc; \
+      libs=$(debugfs -R 'ls -p /system/lib64' system.ext4 2>/dev/null | awk -F/ '$6 ~ /^lib(ndk_translation|berberis).*\.so$/ {print $6}'); \
+      test -n "$libs"; \
+      libs32=$(debugfs -R 'ls -p /system/lib' system.ext4 2>/dev/null | awk -F/ '$6 ~ /^lib(ndk_translation|berberis).*\.so$/ {print $6}'); \
+      test -n "$libs32"; \
+      { for l in $libs; do echo "dump -p /system/lib64/$l /out/system/lib64/$l"; done; \
+        for l in $libs32; do echo "dump -p /system/lib/$l /out/system/lib/$l"; done; \
+        echo "rdump /system/lib64/arm64 /out/system/lib64"; \
+        echo "rdump /system/lib/arm /out/system/lib"; \
+        echo "rdump /system/bin/arm64 /out/system/bin"; \
+        echo "rdump /system/bin/arm /out/system/bin"; \
+        echo "dump -p /system/etc/ld.config.arm64.txt /out/system/etc/ld.config.arm64.txt"; } > cmds; \
+      debugfs -f cmds system.ext4 | { grep '^ro.ndk_translation.version=' || true; } > /ndk_translation.prop; \
+      rm system.ext4 cmds; \
+      test -f /out/system/lib64/libndk_translation.so; \
+      test -f /out/system/lib/libndk_translation.so; \
+      test -f /out/system/lib64/arm64/libc.so; \
+      test -f /out/system/lib/arm/libc.so; \
+      test -f /out/system/bin/arm64/linker64; \
+      test -s /ndk_translation.prop; \
+      echo "ndk_translation: 64-bit + 32-bit extracted, prop=$(cat /ndk_translation.prop)"; \
+    fi
+
+# Point /vendor/build.prop at the new translator and append its version prop.
+# Only the bridge lib name changes — abilist, ro.dalvik.vm.isa.arm{,64} and
+# ro.enable.native.bridge.exec stay untouched so arm32 apps keep working.
+FROM --platform=$BUILDPLATFORM docker.io/library/debian:trixie-slim AS bridge
+COPY --from=redroid /vendor/build.prop /in/
+COPY --from=ndk /ndk_translation.prop /ndk.prop
+RUN set -eux; \
+    mkdir /out; \
+    grep -q '^ro.dalvik.vm.native.bridge=libnb.so$' /in/build.prop; \
+    sed 's/^ro.dalvik.vm.native.bridge=libnb.so$/ro.dalvik.vm.native.bridge=libndk_translation.so/' /in/build.prop > /out/build.prop; \
+    grep -q '^ro.dalvik.vm.native.bridge=libndk_translation.so$' /out/build.prop; \
+    if [ -s /ndk.prop ]; then cat /ndk.prop >> /out/build.prop; fi
+
 # ---- final image -----------------------------------------------------------
 # HAL assets come from the build context (git) — see header. ARG TARGETARCH
 # picks docker/hal-prebuilt/{amd64,arm64}/ automatically.
@@ -146,5 +213,8 @@ COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.provider-hol
 COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.provider-holtdroid.xml /vendor/etc/vintf/manifest/
 COPY --chmod=0644 --chown=0:0 docker/camera/android.hardware.camera.xml /vendor/etc/permissions/
 COPY --chmod=0644 --chown=0:0 --from=bluetooth-off /handheld_core_hardware.xml /vendor/etc/permissions/handheld_core_hardware.xml
+# Native-bridge upgrade: libndk_translation (64+32-bit) + patched build.prop
+COPY --from=ndk /out/ /
+COPY --chmod=0644 --chown=0:0 --from=bridge /out/build.prop /vendor/build.prop
 LABEL org.opencontainers.image.source="https://github.com/zenniruz/streaming" \
       org.opencontainers.image.description="redroid 13 + holtdroid AIDL camera provider + mic helper (Apache-2.0, see docker/camera/README.md)"
