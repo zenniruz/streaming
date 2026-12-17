@@ -26,7 +26,7 @@ services:
       # no /dev/dri needed). guest (gralloc.redroid + angle) throws persistent
       # GraphicBuffer -3 alloc failures during call UIs. Revert = change back
       # to `guest` + `docker compose up -d` (no image rebuild needed).
-      - androidboot.redroid_gpu_mode=guest
+      - androidboot.redroid_gpu_mode=host
 
   # ---------------------------------------------------------------------
   # ws-scrcpy-plus: scrcpy v5.0.1 device server + browser client.
