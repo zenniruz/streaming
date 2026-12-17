@@ -779,7 +779,11 @@ class Session : public device::BnCameraDeviceSession {
             void* p = nullptr;
             if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &p) != 0) return false;
             auto* base = static_cast<uint8_t*>(p);
-            size_t rowBytes = size_t(d.stride) * 4;
+            // gralloc may not report a stride for imported buffers (0 here) — every
+            // row then overwrote row 0 and left the frame black. Our sizes are all
+            // multiples of 64 px, so the stride is the width in that case.
+            uint32_t stride = d.stride ? d.stride : uint32_t(s.width);
+            size_t rowBytes = size_t(stride) * 4;
             uint64_t sum = 0;
             scale(frame, s.width, s.height, [&](int r, int c, uint8_t y, uint8_t u, uint8_t v) {
                 float Yf = 1.164f * (y - 16), Uf = u - 128.0f, Vf = v - 128.0f;
@@ -794,7 +798,7 @@ class Session : public device::BnCameraDeviceSession {
             // diagnostic: mean RGB of the preview frame, logged every 300 frames
             static int frames = 0;
             if (++frames % 300 == 1) {
-                LOG("preview frame %d: stride=%u mean=%.1f src %dx%d", frames, d.stride,
+                LOG("preview frame %d: stride=%u mean=%.1f src %dx%d", frames, stride,
                     double(sum) / (3.0 * s.width * s.height), frame.w, frame.h);
             }
             return true;
