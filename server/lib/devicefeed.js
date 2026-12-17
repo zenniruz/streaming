@@ -188,11 +188,30 @@ function startPreview(srcFile) {
      '-r', '10', '-f', 'mjpeg', '-q:v', '5', '-'],
     { stdio: ['ignore', 'pipe', 'ignore'] }
   );
+  // Chrome's multipart/x-mixed-replace parser needs real MIME parts: raw
+  // JPEG chunks move bytes (curl counts KBs) but the <img> stays black.
+  // Reassemble complete frames on SOI/EOI markers, wrap each as a part.
+  const PART_HEAD = Buffer.from('--frame\r\nContent-Type: image/jpeg\r\n\r\n');
+  const PART_TAIL = Buffer.from('\r\n');
+  const SOI = Buffer.from([0xff, 0xd8]);
+  const EOI = Buffer.from([0xff, 0xd9]);
+  let buf = Buffer.alloc(0);
   ff.stdout.on('data', (d) => {
-    CAM.previewSeed = d; // latest chunk — new clients paint immediately
-    for (const res of [...CAM.previewClients]) {
-      if (res.writableEnded || res.destroyed) { detachPreview(res); continue; }
-      try { res.write(d); } catch { detachPreview(res); }
+    buf = Buffer.concat([buf, d]);
+    if (buf.length > 4 * 1024 * 1024) buf = buf.subarray(-2 * 1024 * 1024);
+    for (;;) {
+      const soi = buf.indexOf(SOI);
+      if (soi < 0) { buf = Buffer.alloc(0); break; }
+      const eoi = buf.indexOf(EOI, soi + 2);
+      if (eoi < 0) { if (soi > 0) buf = buf.subarray(soi); break; }
+      const frame = buf.subarray(soi, eoi + 2);
+      buf = buf.subarray(eoi + 2);
+      const part = Buffer.concat([PART_HEAD, frame, PART_TAIL]);
+      CAM.previewSeed = part; // latest complete frame — new clients paint instantly
+      for (const res of [...CAM.previewClients]) {
+        if (res.writableEnded || res.destroyed) { detachPreview(res); continue; }
+        try { res.write(part); } catch { detachPreview(res); }
+      }
     }
   });
   ff.on('exit', () => { if (CAM.preview === ff) CAM.preview = null; });
@@ -265,6 +284,14 @@ function openDeviceCamera() {
     const lines = (r.stdout || '').trim().split('\n').filter(Boolean);
     const comp = lines[lines.length - 1] || '';
     if (!comp.includes('/')) continue;
+    // kill any stuck permission dialog, pre-grant, then start clean — the
+    // AOSP camera otherwise parks on its teal dialog and never opens a session
+    const pkg = comp.split('/')[0];
+    try { adbSync(['shell', 'am', 'force-stop', pkg], 5000); } catch { /* noop */ }
+    for (const perm of ['android.permission.CAMERA', 'android.permission.RECORD_AUDIO',
+      'android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_MEDIA_VIDEO']) {
+      try { adbSync(['shell', 'pm', 'grant', pkg, perm], 5000); } catch { /* undeclared */ }
+    }
     const st = adbSync(['shell', 'am', 'start', '-n', comp], 8000);
     const msg = `${(st.stdout || '').trim()} ${(st.stderr || '').trim()}`.trim().replace(/\s+/g, ' ').slice(0, 300);
     const ok = st.status === 0 && !/Error|Exception|Unable/i.test(msg);
@@ -284,7 +311,7 @@ function cameraLogTailAsync(n = 40) {
     const chunks = [];
     let p;
     try {
-      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-t', '2500', '-v', 'threadtime'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-t', '20000', '-v', 'threadtime', '-e', 'HoltdroidCamera|no frames from|configureStreams|Camera2-|openCamera|EglBase|FATAL EXCEPTION|CameraService|CameraDevice'], { stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
       resolve([]);
       return;
@@ -294,7 +321,7 @@ function cameraLogTailAsync(n = 40) {
     p.on('error', () => { clearTimeout(timer); resolve([]); });
     p.on('close', () => {
       clearTimeout(timer);
-      const re = /HoltdroidCamera|no frames from|CameraService|Camera2-|Camera2Client|CameraDevice|CameraManager|EglBase|CameraCapturer|ERROR_BUFFER|openCamera|FATAL|AndroidRuntime|GraphicBufferAllocator/;
+      const re = /HoltdroidCamera|no frames from|configureStreams|CameraService|Camera2-|openCamera|EglBase|FATAL EXCEPTION|CameraDevice/;
       const lines = Buffer.concat(chunks).toString('utf8').split('\n').filter((l) => re.test(l));
       resolve(lines.slice(-n));
     });
