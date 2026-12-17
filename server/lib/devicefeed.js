@@ -289,7 +289,9 @@ function openDeviceCamera() {
     const pkg = comp.split('/')[0];
     try { adbSync(['shell', 'am', 'force-stop', pkg], 5000); } catch { /* noop */ }
     for (const perm of ['android.permission.CAMERA', 'android.permission.RECORD_AUDIO',
-      'android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_MEDIA_VIDEO']) {
+      'android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_MEDIA_VIDEO',
+      'android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_FINE_LOCATION',
+      'android.permission.READ_EXTERNAL_STORAGE']) {
       try { adbSync(['shell', 'pm', 'grant', pkg, perm], 5000); } catch { /* undeclared */ }
     }
     const st = adbSync(['shell', 'am', 'start', '-n', comp], 8000);
