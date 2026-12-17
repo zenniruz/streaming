@@ -194,6 +194,11 @@ function stopDeviceVoiceFeed() {
   return devicefeed.stopMic();
 }
 
+// Live MJPEG of the virtual device camera (home-page preview under Feed).
+function attachDevicePreview(res) {
+  return devicefeed.attachPreview(res);
+}
+
 module.exports = {
   ensureDirs,
   getStatus,
@@ -205,5 +210,6 @@ module.exports = {
   stopDeviceVideoFeed,
   startDeviceVoiceFeed,
   stopDeviceVoiceFeed,
+  attachDevicePreview,
   MEDIA_DIR,
 };

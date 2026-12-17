@@ -188,6 +188,21 @@ function renderMedia(st) {
   $('#deviceFeedBtn').disabled = devOn ? true : !(st.videos.length && st.ffmpeg);
   $('#feedStopBtn').disabled = !(feedOn || devOn);
   const vs = $('#videoStatus');
+  // live virtual-camera preview under the Feed button (starts with the feed)
+  const pvWrap = $('#camPreviewWrap');
+  const pvImg = $('#camPreview');
+  pvImg.onerror = () => { pvImg.dataset.on = ''; };
+  if (devOn) {
+    pvWrap.hidden = false;
+    if (pvImg.dataset.on !== '1') {
+      pvImg.dataset.on = '1';
+      pvImg.src = '/api/media/device/preview?t=' + Date.now();
+    }
+  } else if (pvImg.dataset.on === '1') {
+    pvImg.dataset.on = '';
+    pvImg.removeAttribute('src');
+    pvWrap.hidden = true;
+  }
   if (devOn) {
     const l = st.device.camera.last;
     vs.className = 'mini-status ok';

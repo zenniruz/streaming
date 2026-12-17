@@ -84,7 +84,7 @@ function ensureRoot() {
 }
 
 /* --------------------------------------------------------------- camera --- */
-const CAM = { server: null, ffmpeg: null, conns: new Set(), file: null, startedAt: 0, log: '', last: null, keepalive: null };
+const CAM = { server: null, ffmpeg: null, conns: new Set(), file: null, startedAt: 0, log: '', last: null, keepalive: null, preview: null, previewClients: new Set() };
 
 function spawnCameraFfmpeg(src, w, h, fps, sock) {
   if (CAM.ffmpeg) {
@@ -150,6 +150,7 @@ function startCamera(srcFile) {
     CAM.startedAt = Date.now();
     CAM.log = '';
     CAM.last = null;
+    startPreview(srcFile); // home-page preview — no handshake required
   });
   // listen() is async but errors surface via 'error'; assume bound (same tick
   // for loopback) — status reads CAM.server which we set in the callback.
@@ -171,8 +172,58 @@ function startCamera(srcFile) {
   return { port: CAM_PORT };
 }
 
+// Live MJPEG preview of exactly what the device camera serves — starts with
+// the feed (no app or handshake needed) so the home page shows proof of life
+// the instant Feed is pressed. Same source + crop as the HAL pipe.
+function startPreview(srcFile) {
+  stopPreview();
+  const ff = spawn(
+    'ffmpeg',
+    ['-hide_banner', '-loglevel', 'error', '-stream_loop', '-1', '-re', '-i', srcFile,
+     '-vf', 'scale=320:240:force_original_aspect_ratio=increase,crop=320:240',
+     '-r', '10', '-f', 'mjpeg', '-q:v', '5', '-'],
+    { stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  ff.stdout.on('data', (d) => {
+    for (const res of [...CAM.previewClients]) {
+      try { res.write(d); } catch { detachPreview(res); }
+    }
+  });
+  ff.on('exit', () => { if (CAM.preview === ff) CAM.preview = null; });
+  CAM.preview = ff;
+}
+
+function detachPreview(res) {
+  CAM.previewClients.delete(res);
+  try { res.end(); } catch { /* noop */ }
+}
+
+function stopPreview() {
+  if (CAM.preview) {
+    try { CAM.preview.kill('SIGKILL'); } catch { /* already dead */ }
+    CAM.preview = null;
+  }
+  for (const res of [...CAM.previewClients]) detachPreview(res);
+  CAM.previewClients.clear();
+}
+
+// Express route handler: attach this response as an MJPEG client.
+// Returns false when no feed is running (caller replies 503).
+function attachPreview(res) {
+  if (!CAM.preview || !CAM.file) return false;
+  res.writeHead(200, {
+    'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    Connection: 'keep-alive',
+  });
+  CAM.previewClients.add(res);
+  res.on('close', () => CAM.previewClients.delete(res));
+  return true;
+}
+
 function stopCamera() {
   if (CAM.keepalive) { clearInterval(CAM.keepalive); CAM.keepalive = null; }
+  stopPreview();
   for (const c of [...CAM.conns]) {
     try { c.destroy(); } catch { /* noop */ }
   }
@@ -373,4 +424,5 @@ module.exports = {
   stopMic,
   getStatus,
   getAndroidSide,
+  attachPreview,
 };

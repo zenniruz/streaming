@@ -158,6 +158,13 @@ app.post('/api/media/device/stop', (req, res) => {
   res.json({ ok: true, status: media.getStatus() });
 });
 
+// Live MJPEG of what the device camera is serving — 503 until a feed runs.
+app.get('/api/media/device/preview', (req, res) => {
+  if (!media.attachDevicePreview(res)) {
+    res.status(503).json({ error: 'no active device-camera feed' });
+  }
+});
+
 app.post('/api/media/mic/feed', (req, res) => {
   try {
     const r = media.startDeviceVoiceFeed(req.body.file);
