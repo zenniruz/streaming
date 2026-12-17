@@ -227,8 +227,23 @@ function renderMedia(st) {
           $('#openCamMsg').textContent = '✗ ' + (e && e.message || e);
         }
       };
+      $('#copyLogsBtn').onclick = async () => {
+        const txt = logsEl.textContent || '';
+        let ok = false;
+        try { await navigator.clipboard.writeText(txt); ok = true; } catch {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = txt; document.body.appendChild(ta); ta.select();
+            ok = document.execCommand('copy'); ta.remove();
+          } catch { ok = false; }
+        }
+        $('#copyLogsBtn').textContent = ok ? '✓ copied' : '✗ copy failed';
+        setTimeout(() => { $('#copyLogsBtn').textContent = '📋 Copy'; }, 1500);
+      };
     }
-  } else if (pvImg.dataset.on === '1') {
+  } else if (!pvWrap.hidden) {
+    // hide unconditionally on stop — the old dataset.on check left the panel
+    // stuck open whenever the preview image had errored (flag was cleared)
     pvImg.dataset.on = '';
     pvImg.removeAttribute('src');
     pvWrap.hidden = true;
@@ -239,6 +254,9 @@ function renderMedia(st) {
     window.__pvPoll = null;
     window.__logPoll = null;
     scrImg.removeAttribute('src');
+    $('#pvCap').textContent = '🎬 our feed — exactly what apps get as the camera';
+    $('#openCamMsg').textContent = '';
+    $('#copyLogsBtn').textContent = '📋 Copy';
   }
   if (devOn) {
     const l = st.device.camera.last;

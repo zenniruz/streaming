@@ -84,7 +84,7 @@ function ensureRoot() {
 }
 
 /* --------------------------------------------------------------- camera --- */
-const CAM = { server: null, ffmpeg: null, conns: new Set(), file: null, startedAt: 0, log: '', last: null, keepalive: null, preview: null, previewClients: new Set() };
+const CAM = { server: null, ffmpeg: null, conns: new Set(), file: null, startedAt: 0, log: '', last: null, keepalive: null, preview: null, previewClients: new Set(), previewSeed: null };
 
 function spawnCameraFfmpeg(src, w, h, fps, sock) {
   if (CAM.ffmpeg) {
@@ -189,6 +189,7 @@ function startPreview(srcFile) {
     { stdio: ['ignore', 'pipe', 'ignore'] }
   );
   ff.stdout.on('data', (d) => {
+    CAM.previewSeed = d; // latest chunk — new clients paint immediately
     for (const res of [...CAM.previewClients]) {
       if (res.writableEnded || res.destroyed) { detachPreview(res); continue; }
       try { res.write(d); } catch { detachPreview(res); }
@@ -208,6 +209,7 @@ function stopPreview() {
     try { CAM.preview.kill('SIGKILL'); } catch { /* already dead */ }
     CAM.preview = null;
   }
+  CAM.previewSeed = null;
   for (const res of [...CAM.previewClients]) detachPreview(res);
   CAM.previewClients.clear();
 }
@@ -221,6 +223,7 @@ function attachPreview(res) {
     'Cache-Control': 'no-cache, no-store, must-revalidate',
     Connection: 'keep-alive',
   });
+  if (CAM.previewSeed) { try { res.write(CAM.previewSeed); } catch { /* client gone */ } }
   CAM.previewClients.add(res);
   res.on('close', () => CAM.previewClients.delete(res));
   // A vanished browser tab makes res emit 'error' — unhandled, that crashes
@@ -281,7 +284,7 @@ function cameraLogTailAsync(n = 40) {
     const chunks = [];
     let p;
     try {
-      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-t', '800', '-v', 'threadtime'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-t', '2500', '-v', 'threadtime'], { stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
       resolve([]);
       return;
@@ -314,6 +317,8 @@ function stopCamera() {
     CAM.server = null;
   }
   adbSync(['reverse', '--remove', `localabstract:${CAM_SOCKET}`], 4000);
+  // return the device home — the camera view we opened closes with the feed
+  try { adbSync(['shell', 'input', 'keyevent', 'KEYCODE_HOME'], 4000); } catch { /* device away */ }
   CAM.file = null;
   CAM.startedAt = 0;
   CAM.last = null;
