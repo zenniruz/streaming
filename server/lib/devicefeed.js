@@ -112,6 +112,7 @@ function startCamera(srcFile) {
   if (!fs.existsSync(srcFile)) throw new Error('uploaded video not found');
   if (!adbOk()) throw new Error(`adb not connected at ${SERIAL} — is redroid running?`);
   stopCamera();
+  CAM.logSince = logcatSinceStamp(); // log pane starts fresh for this attempt
 
   const rev = adbSync(['reverse', `localabstract:${CAM_SOCKET}`, `tcp:${CAM_PORT}`], 5000);
   if (rev.status !== 0) throw new Error(`adb reverse failed: ${(rev.stderr || rev.stdout || '').trim()}`);
@@ -277,6 +278,13 @@ function screenPngAsync() {
 
 // Launch a camera view inside Android (AOSP Camera2 if present) so the screen
 // pane shows the virtual camera feed — or a precise message if none exists.
+// Device-local wall clock for logcat -T (redroid and the box are both UTC).
+function logcatSinceStamp() {
+  const d = new Date();
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}.${p(d.getMilliseconds(), 3)}`;
+}
+
 function openDeviceCamera() {
   const actions = ['android.media.action.STILL_IMAGE_CAMERA', 'android.media.action.IMAGE_CAPTURE'];
   for (const act of actions) {
@@ -302,6 +310,7 @@ function openDeviceCamera() {
         grantErrs.push(`${perm.split('.').pop()}: ${detail.slice(0, 90) || 'exit ' + (g && g.status)}`);
       }
     }
+    CAM.logSince = logcatSinceStamp(); // fresh log pane for THIS attempt
     const st = adbSync(['shell', 'am', 'start', '-n', comp], 8000);
     const msg = `${(st.stdout || '').trim()} ${(st.stderr || '').trim()}`.trim().replace(/\s+/g, ' ').slice(0, 300);
     const ok = st.status === 0 && !/Error|Exception|Unable/i.test(msg);
@@ -322,7 +331,9 @@ function cameraLogTailAsync(n = 40) {
     const chunks = [];
     let p;
     try {
-      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-t', '20000', '-v', 'threadtime', '-e', 'HoltdroidCamera|no frames from|configureStreams|Camera2-|openCamera|EglBase|FATAL EXCEPTION|CameraService|CameraDevice'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const re = 'HoltdroidCamera|no frames from|configureStreams|Camera2-|openCamera|EglBase|FATAL EXCEPTION|CameraService|CameraDevice';
+      const range = CAM.logSince ? ['-T', CAM.logSince] : ['-t', '20000'];
+      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-v', 'threadtime', '-e', re, ...range], { stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
       resolve([]);
       return;

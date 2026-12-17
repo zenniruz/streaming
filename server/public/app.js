@@ -220,6 +220,7 @@ function renderMedia(st) {
       }, 2500);
       $('#openCamBtn').onclick = async () => {
         $('#openCamMsg').textContent = 'opening…';
+        logsEl.textContent = '— new attempt — waiting for fresh log lines…';
         try {
           const r = await jpost('/api/media/device/camera/open', {});
           $('#openCamMsg').textContent = (r.ok ? '✓ ' : '✗ ') + (r.message || '');
