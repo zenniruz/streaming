@@ -780,6 +780,7 @@ class Session : public device::BnCameraDeviceSession {
             if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &p) != 0) return false;
             auto* base = static_cast<uint8_t*>(p);
             size_t rowBytes = size_t(d.stride) * 4;
+            uint64_t sum = 0;
             scale(frame, s.width, s.height, [&](int r, int c, uint8_t y, uint8_t u, uint8_t v) {
                 float Yf = 1.164f * (y - 16), Uf = u - 128.0f, Vf = v - 128.0f;
                 uint8_t* px = base + size_t(r) * rowBytes + size_t(c) * 4;
@@ -787,8 +788,15 @@ class Session : public device::BnCameraDeviceSession {
                 px[1] = uint8_t(std::clamp(Yf - 0.392f * Uf - 0.813f * Vf, 0.0f, 255.0f));
                 px[2] = uint8_t(std::clamp(Yf + 2.017f * Uf, 0.0f, 255.0f));
                 px[3] = 255;
+                sum += px[0] + px[1] + px[2];
             });
             AHardwareBuffer_unlock(ahb, nullptr);
+            // diagnostic: mean RGB of the preview frame, logged every 300 frames
+            static int frames = 0;
+            if (++frames % 300 == 1) {
+                LOG("preview frame %d: stride=%u mean=%.1f src %dx%d", frames, d.stride,
+                    double(sum) / (3.0 * s.width * s.height), frame.w, frame.h);
+            }
             return true;
         }
         AHardwareBuffer_Planes planes;
