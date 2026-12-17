@@ -288,16 +288,25 @@ function openDeviceCamera() {
     // AOSP camera otherwise parks on its teal dialog and never opens a session
     const pkg = comp.split('/')[0];
     try { adbSync(['shell', 'am', 'force-stop', pkg], 5000); } catch { /* noop */ }
+    // grant everything up front and SURFACE failures in the button message —
+    // a silent pm-grant error is exactly how we ended up staring at dialogs
+    const grantErrs = [];
     for (const perm of ['android.permission.CAMERA', 'android.permission.RECORD_AUDIO',
       'android.permission.READ_MEDIA_IMAGES', 'android.permission.READ_MEDIA_VIDEO',
       'android.permission.ACCESS_COARSE_LOCATION', 'android.permission.ACCESS_FINE_LOCATION',
       'android.permission.READ_EXTERNAL_STORAGE']) {
-      try { adbSync(['shell', 'pm', 'grant', pkg, perm], 5000); } catch { /* undeclared */ }
+      let g;
+      try { g = adbSync(['shell', 'pm', 'grant', '--user', '0', pkg, perm], 5000); } catch (e) { g = { status: -1, stderr: String(e && e.message || e) }; }
+      if (!g || g.status !== 0) {
+        const detail = `${(g && g.stderr || '').trim()} ${(g && g.stdout || '').trim()}`.replace(/\s+/g, ' ').trim();
+        grantErrs.push(`${perm.split('.').pop()}: ${detail.slice(0, 90) || 'exit ' + (g && g.status)}`);
+      }
     }
     const st = adbSync(['shell', 'am', 'start', '-n', comp], 8000);
     const msg = `${(st.stdout || '').trim()} ${(st.stderr || '').trim()}`.trim().replace(/\s+/g, ' ').slice(0, 300);
     const ok = st.status === 0 && !/Error|Exception|Unable/i.test(msg);
-    return { ok, component: comp, message: ok ? `started ${comp} — watch the screen pane` : msg || 'am start failed' };
+    const grantNote = grantErrs.length ? ` | grant issues: ${grantErrs.join('; ')}` : ' | all perms granted';
+    return { ok, component: comp, message: ok ? `started ${comp} — watch the screen pane${grantNote}` : msg || 'am start failed' };
   }
   return {
     ok: false,
