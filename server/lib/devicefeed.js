@@ -285,6 +285,26 @@ function logcatSinceStamp() {
   return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}.${p(d.getMilliseconds(), 3)}`;
 }
 
+// camera2's first-run "Remember photo locations?" screen is in-app UI — no
+// pm grant can skip it. Dump the UI, find NEXT, tap its true center.
+function dismissCameraOnboarding() {
+  try {
+    adbSync(['shell', 'uiautomator', 'dump', '/sdcard/ui.xml'], 6000);
+    const r = adbSync(['shell', 'cat', '/sdcard/ui.xml'], 6000);
+    const xml = r.stdout || '';
+    const re = /text="NEXT"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/;
+    const alt = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"[^>]*text="NEXT"/;
+    const m = re.exec(xml) || alt.exec(xml);
+    if (!m) return '';
+    const x = Math.round((Number(m[1]) + Number(m[3])) / 2);
+    const y = Math.round((Number(m[2]) + Number(m[4])) / 2);
+    adbSync(['shell', 'input', 'tap', String(x), String(y)], 5000);
+    return `auto-tapped NEXT (${x},${y}) on photo-locations dialog`;
+  } catch {
+    return '';
+  }
+}
+
 function openDeviceCamera() {
   const actions = ['android.media.action.STILL_IMAGE_CAMERA', 'android.media.action.IMAGE_CAPTURE'];
   for (const act of actions) {
@@ -314,8 +334,14 @@ function openDeviceCamera() {
     const st = adbSync(['shell', 'am', 'start', '-n', comp], 8000);
     const msg = `${(st.stdout || '').trim()} ${(st.stderr || '').trim()}`.trim().replace(/\s+/g, ' ').slice(0, 300);
     const ok = st.status === 0 && !/Error|Exception|Unable/i.test(msg);
+    let onb = '';
+    if (ok) {
+      adbSync(['shell', 'sleep', '1'], 4000); // let the dialog render
+      onb = dismissCameraOnboarding();
+      if (!onb) { adbSync(['shell', 'sleep', '1'], 4000); onb = dismissCameraOnboarding(); }
+    }
     const grantNote = grantErrs.length ? ` | grant issues: ${grantErrs.join('; ')}` : ' | all perms granted';
-    return { ok, component: comp, message: ok ? `started ${comp} — watch the screen pane${grantNote}` : msg || 'am start failed' };
+    return { ok, component: comp, message: ok ? `started ${comp} — watch the screen pane${grantNote}${onb ? ` | ${onb}` : ''}` : msg || 'am start failed' };
   }
   return {
     ok: false,
