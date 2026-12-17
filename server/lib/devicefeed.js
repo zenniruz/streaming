@@ -98,12 +98,15 @@ function spawnCameraFfmpeg(src, w, h, fps, sock) {
     { stdio: ['ignore', 'pipe', 'pipe'] }
   );
   ff.stderr.on('data', (d) => { CAM.log = (CAM.log + d.toString()).slice(-2000); });
+  CAM.feedBytes = 0;
+  ff.stdout.on('data', (d) => { CAM.feedBytes += d.length; }); // host→HAL visibility
   ff.stdout.pipe(sock);
   ff.on('exit', () => {
     try { sock.end(); } catch { /* closed */ }
-    if (CAM.ffmpeg === ff) CAM.ffmpeg = null;
+    if (CAM.ffmpeg === ff) { CAM.ffmpeg = null; CAM.ffmpegSock = null; }
   });
   CAM.ffmpeg = ff;
+  CAM.ffmpegSock = sock;
   CAM.last = { w: +w, h: +h, fps: +fps, at: Date.now() };
 }
 
@@ -136,9 +139,12 @@ function startCamera(srcFile) {
     CAM.conns.add(sock);
     sock.on('close', () => {
       CAM.conns.delete(sock);
-      if (CAM.ffmpeg) {
+      // only the feed OWNED by this socket dies with it — a stale probe
+      // closing must not kill a newer connection's live feed
+      if (CAM.ffmpeg && CAM.ffmpegSock === sock) {
         try { CAM.ffmpeg.kill('SIGKILL'); } catch { /* already dead */ }
         CAM.ffmpeg = null;
+        CAM.ffmpegSock = null;
       }
     });
   });
@@ -357,9 +363,10 @@ function cameraLogTailAsync(n = 40) {
     const chunks = [];
     let p;
     try {
-      const re = 'HoltdroidCamera|no frames from|configureStreams|Camera2-|openCamera|EglBase|FATAL EXCEPTION|CameraService|CameraDevice';
-      const range = CAM.logSince ? ['-T', CAM.logSince] : ['-t', '20000'];
-      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-v', 'threadtime', '-e', re, ...range], { stdio: ['ignore', 'pipe', 'ignore'] });
+      // NO -e: logcat's regex matches the MESSAGE column only, so tag-only
+      // hits like `HoltdroidCamera: opened` were silently invisible. Broad
+      // dump; filtering (full line + since-cursor) happens in JS below.
+      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-t', '20000', '-v', 'threadtime'], { stdio: ['ignore', 'pipe', 'ignore'] });
     } catch {
       resolve([]);
       return;
@@ -370,7 +377,9 @@ function cameraLogTailAsync(n = 40) {
     p.on('close', () => {
       clearTimeout(timer);
       const re = /HoltdroidCamera|no frames from|configureStreams|CameraService|Camera2-|openCamera|EglBase|FATAL EXCEPTION|CameraDevice/;
-      const lines = Buffer.concat(chunks).toString('utf8').split('\n').filter((l) => re.test(l));
+      const since = CAM.logSince; // same 'MM-DD HH:MM:SS.mmm' prefix format
+      const lines = Buffer.concat(chunks).toString('utf8').split('\n')
+        .filter((l) => re.test(l) && (!since || l.substring(0, 18) >= since));
       resolve(lines.slice(-n));
     });
   });
@@ -560,6 +569,7 @@ function getStatus() {
       file: CAM.file,
       startedAt: CAM.startedAt || null,
       last: CAM.last,
+      bytes: CAM.feedBytes || 0,
       port: CAM_PORT,
       log: CAM.log.slice(-500),
     },

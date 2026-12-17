@@ -264,7 +264,10 @@ function renderMedia(st) {
     vs.className = 'mini-status ok';
     vs.textContent =
       `● Feeding ${st.device.camera.file} → device camera` +
-      (l ? ` (${l.w}×${l.h}@${l.fps})` : ' — open any app camera to see it');
+      (l ? ` (${l.w}×${l.h}@${l.fps})` : ' — open any app camera to see it') +
+      (st.device.camera.bytes
+        ? ` · fed ${Math.round(st.device.camera.bytes / 1024)} KB`
+        : l ? ' · 0 KB — host not delivering frames' : '');
   } else if (feedOn) {
     vs.className = 'mini-status ok';
     vs.textContent = `● Feeding ${st.video.file} → ${st.virtualCamera.device}`;
