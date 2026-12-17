@@ -784,16 +784,32 @@ class Session : public device::BnCameraDeviceSession {
             // multiples of 64 px, so the stride is the width in that case.
             uint32_t stride = d.stride ? d.stride : uint32_t(s.width);
             size_t rowBytes = size_t(stride) * 4;
+            // Sensor orientation is 90: the app rotates this buffer 90° clockwise
+            // for display, so the buffer holds the upright portrait picture
+            // rotated 90° counter-clockwise. Buffer (r,c) = portrait(c, H-1-r),
+            // with the portrait picture being a 9:16 centre crop of the feed.
+            const int W = s.width, H = s.height;          // buffer size (landscape)
+            const int cw = std::max(1, frame.h * H / W);  // crop width in the feed
+            const int ox = (frame.w - cw) / 2;
+            const uint8_t* fy = frame.i420.data();
+            const uint8_t* fu = fy + size_t(frame.w) * frame.h;
+            const uint8_t* fv = fu + size_t(frame.w / 2) * (frame.h / 2);
             uint64_t sum = 0;
-            scale(frame, s.width, s.height, [&](int r, int c, uint8_t y, uint8_t u, uint8_t v) {
-                float Yf = 1.164f * (y - 16), Uf = u - 128.0f, Vf = v - 128.0f;
-                uint8_t* px = base + size_t(r) * rowBytes + size_t(c) * 4;
-                px[0] = uint8_t(std::clamp(Yf + 1.596f * Vf, 0.0f, 255.0f));
-                px[1] = uint8_t(std::clamp(Yf - 0.392f * Uf - 0.813f * Vf, 0.0f, 255.0f));
-                px[2] = uint8_t(std::clamp(Yf + 2.017f * Uf, 0.0f, 255.0f));
-                px[3] = 255;
-                sum += px[0] + px[1] + px[2];
-            });
+            for (int r = 0; r < H; r++) {
+                int scol = ox + (H - 1 - r) * cw / H;
+                for (int c = 0; c < W; c++) {
+                    int srow = c * frame.h / W;
+                    uint8_t y = fy[size_t(srow) * frame.w + scol];
+                    size_t ci = size_t(srow / 2) * (frame.w / 2) + scol / 2;
+                    float Yf = 1.164f * (y - 16), Uf = fu[ci] - 128.0f, Vf = fv[ci] - 128.0f;
+                    uint8_t* px = base + size_t(r) * rowBytes + size_t(c) * 4;
+                    px[0] = uint8_t(std::clamp(Yf + 1.596f * Vf, 0.0f, 255.0f));
+                    px[1] = uint8_t(std::clamp(Yf - 0.392f * Uf - 0.813f * Vf, 0.0f, 255.0f));
+                    px[2] = uint8_t(std::clamp(Yf + 2.017f * Uf, 0.0f, 255.0f));
+                    px[3] = 255;
+                    sum += px[0] + px[1] + px[2];
+                }
+            }
             AHardwareBuffer_unlock(ahb, nullptr);
             // diagnostic: mean RGB of the preview frame, logged every 300 frames
             static int frames = 0;
