@@ -143,15 +143,19 @@ function startCamera(srcFile) {
   });
   server.on('error', (err) => {
     CAM.log = (CAM.log + `server: ${err.message}\n`).slice(-2000);
+    if (CAM.server === server) { CAM.server = null; CAM.file = null; }
   });
   server.listen(CAM_PORT, '127.0.0.1', () => {
-    CAM.server = server;
-    CAM.file = srcFile;
     CAM.startedAt = Date.now();
     CAM.log = '';
     CAM.last = null;
     startPreview(srcFile); // home-page preview — no handshake required
   });
+  // Set state immediately (not in the listen callback) so the Feed POST's
+  // response already says running=true — the panel appears on the same click
+  // instead of waiting for the next status poll.
+  CAM.server = server;
+  CAM.file = srcFile;
   // listen() is async but errors surface via 'error'; assume bound (same tick
   // for loopback) — status reads CAM.server which we set in the callback.
 
@@ -186,6 +190,7 @@ function startPreview(srcFile) {
   );
   ff.stdout.on('data', (d) => {
     for (const res of [...CAM.previewClients]) {
+      if (res.writableEnded || res.destroyed) { detachPreview(res); continue; }
       try { res.write(d); } catch { detachPreview(res); }
     }
   });
@@ -218,6 +223,9 @@ function attachPreview(res) {
   });
   CAM.previewClients.add(res);
   res.on('close', () => CAM.previewClients.delete(res));
+  // A vanished browser tab makes res emit 'error' — unhandled, that crashes
+  // the whole server (backend blips, "Failed to fetch" everywhere).
+  res.on('error', () => detachPreview(res));
   return true;
 }
 
@@ -266,11 +274,28 @@ function openDeviceCamera() {
 }
 
 // Filtered camera log tail for the panel (blank ⇒ the lines below say why).
-function cameraLogTail(n = 40) {
-  const r = adbSync(['logcat', '-d', '-t', '800', '-v', 'threadtime'], 10000);
-  const re = /HoltdroidCamera|no frames from|CameraService|Camera2-|Camera2Client|CameraDevice|CameraManager|EglBase|CameraCapturer|ERROR_BUFFER|openCamera|FATAL|AndroidRuntime|GraphicBufferAllocator/;
-  const lines = (r.stdout || '').split('\n').filter((l) => re.test(l));
-  return lines.slice(-n);
+// Async spawn — a spawnSync here blocks the event loop and makes every other
+// request time out ("Failed to fetch").
+function cameraLogTailAsync(n = 40) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let p;
+    try {
+      p = spawn(ADB, ['-s', SERIAL, 'logcat', '-d', '-t', '800', '-v', 'threadtime'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      resolve([]);
+      return;
+    }
+    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* dead */ } resolve([]); }, 10000);
+    p.stdout.on('data', (c) => chunks.push(c));
+    p.on('error', () => { clearTimeout(timer); resolve([]); });
+    p.on('close', () => {
+      clearTimeout(timer);
+      const re = /HoltdroidCamera|no frames from|CameraService|Camera2-|Camera2Client|CameraDevice|CameraManager|EglBase|CameraCapturer|ERROR_BUFFER|openCamera|FATAL|AndroidRuntime|GraphicBufferAllocator/;
+      const lines = Buffer.concat(chunks).toString('utf8').split('\n').filter((l) => re.test(l));
+      resolve(lines.slice(-n));
+    });
+  });
 }
 
 function stopCamera() {
@@ -477,4 +502,7 @@ module.exports = {
   getStatus,
   getAndroidSide,
   attachPreview,
+  screenPngAsync,
+  openDeviceCamera,
+  cameraLogTailAsync,
 };

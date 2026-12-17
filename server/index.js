@@ -184,9 +184,9 @@ app.post('/api/media/device/camera/open', (req, res) => {
 });
 
 // Filtered camera log tail — what to read when the screen pane is blank.
-app.get('/api/media/device/logs', (req, res) => {
+app.get('/api/media/device/logs', async (req, res) => {
   try {
-    res.json({ lines: media.cameraLogTail() });
+    res.json({ lines: await media.cameraLogTail() });
   } catch (err) {
     res.status(500).json({ lines: [`log fetch failed: ${err && err.message}`] });
   }

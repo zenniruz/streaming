@@ -211,7 +211,7 @@ function renderMedia(st) {
         scrImg.onload = () => { scrImg.dataset.busy = ''; };
         scrImg.onerror = () => { scrImg.dataset.busy = ''; };
         scrImg.src = '/api/media/device/screen?t=' + Date.now();
-      }, 600);
+      }, 1500); // gentle on adb — 600ms storms drop ws-scrcpy's connection
       window.__logPoll = setInterval(async () => {
         try {
           const r = await jget('/api/media/device/logs');
@@ -474,7 +474,7 @@ $('#recBtn').addEventListener('click', async () => {
 (async function init() {
   await Promise.all([refreshStatus(), loadApps(), refreshMedia()]);
   setInterval(refreshStatus, 10000);
-  setInterval(refreshMedia, 20000);
+  setInterval(refreshMedia, 2500); // was 20s — panel/state now flips without a manual refresh
   // If Android comes up later, re-check app install state too
   setInterval(() => { if (statusCache && statusCache.android.reachable) loadApps(); }, 30000);
 })();

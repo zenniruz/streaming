@@ -209,7 +209,7 @@ function openDeviceCamera() {
 }
 
 function cameraLogTail() {
-  return devicefeed.cameraLogTail();
+  return devicefeed.cameraLogTailAsync();
 }
 
 module.exports = {
