@@ -165,6 +165,33 @@ app.get('/api/media/device/preview', (req, res) => {
   }
 });
 
+// Verification panel: one-shot Android screen PNG (UI polls ~2/s).
+app.get('/api/media/device/screen', async (req, res) => {
+  const png = await media.deviceScreenPng();
+  if (!png) return res.status(503).json({ error: 'screencap failed' });
+  res.set('Content-Type', 'image/png');
+  res.set('Cache-Control', 'no-store');
+  res.send(png);
+});
+
+// Launch an in-Android camera view (AOSP camera if present).
+app.post('/api/media/device/camera/open', (req, res) => {
+  try {
+    res.json(media.openDeviceCamera());
+  } catch (err) {
+    res.status(500).json({ ok: false, message: String(err && err.message || err) });
+  }
+});
+
+// Filtered camera log tail — what to read when the screen pane is blank.
+app.get('/api/media/device/logs', (req, res) => {
+  try {
+    res.json({ lines: media.cameraLogTail() });
+  } catch (err) {
+    res.status(500).json({ lines: [`log fetch failed: ${err && err.message}`] });
+  }
+});
+
 app.post('/api/media/mic/feed', (req, res) => {
   try {
     const r = media.startDeviceVoiceFeed(req.body.file);

@@ -221,6 +221,58 @@ function attachPreview(res) {
   return true;
 }
 
+// ---- verification panel: Android screen, camera launcher, log tail ---------
+// One-shot PNG of the Android screen (async — the UI polls ~2/s; a spawnSync
+// here would block the whole server).
+function screenPngAsync() {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let p;
+    try {
+      p = spawn(ADB, ['-s', SERIAL, 'exec-out', 'screencap', '-p'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      resolve(null);
+      return;
+    }
+    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* dead */ } resolve(null); }, 8000);
+    p.stdout.on('data', (c) => chunks.push(c));
+    p.on('error', () => { clearTimeout(timer); resolve(null); });
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      const buf = Buffer.concat(chunks);
+      resolve(code === 0 && buf.length > 100 ? buf : null);
+    });
+  });
+}
+
+// Launch a camera view inside Android (AOSP Camera2 if present) so the screen
+// pane shows the virtual camera feed — or a precise message if none exists.
+function openDeviceCamera() {
+  const actions = ['android.media.action.STILL_IMAGE_CAMERA', 'android.media.action.IMAGE_CAPTURE'];
+  for (const act of actions) {
+    const r = adbSync(['shell', 'cmd', 'package', 'resolve-activity', '--brief', '-a', act], 6000);
+    const lines = (r.stdout || '').trim().split('\n').filter(Boolean);
+    const comp = lines[lines.length - 1] || '';
+    if (!comp.includes('/')) continue;
+    const st = adbSync(['shell', 'am', 'start', '-n', comp], 8000);
+    const msg = `${(st.stdout || '').trim()} ${(st.stderr || '').trim()}`.trim().replace(/\s+/g, ' ').slice(0, 300);
+    const ok = st.status === 0 && !/Error|Exception|Unable/i.test(msg);
+    return { ok, component: comp, message: ok ? `started ${comp} — watch the screen pane` : msg || 'am start failed' };
+  }
+  return {
+    ok: false,
+    message: 'No camera app on this image — open one manually (Telegram → 📎 → Camera) and watch the screen pane.',
+  };
+}
+
+// Filtered camera log tail for the panel (blank ⇒ the lines below say why).
+function cameraLogTail(n = 40) {
+  const r = adbSync(['logcat', '-d', '-t', '800', '-v', 'threadtime'], 10000);
+  const re = /HoltdroidCamera|no frames from|CameraService|Camera2-|Camera2Client|CameraDevice|CameraManager|EglBase|CameraCapturer|ERROR_BUFFER|openCamera|FATAL|AndroidRuntime|GraphicBufferAllocator/;
+  const lines = (r.stdout || '').split('\n').filter((l) => re.test(l));
+  return lines.slice(-n);
+}
+
 function stopCamera() {
   if (CAM.keepalive) { clearInterval(CAM.keepalive); CAM.keepalive = null; }
   stopPreview();

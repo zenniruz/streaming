@@ -63,8 +63,21 @@
             </div>
             <div class="mini-status" id="videoStatus">—</div>
             <div class="cam-preview" id="camPreviewWrap" hidden>
-              <img id="camPreview" alt="Virtual camera preview" />
-              <span class="muted small">📷 exactly what apps see as the phone camera</span>
+              <div class="cam-row">
+                <div class="cam-cell">
+                  <img id="camPreview" alt="Virtual camera feed" />
+                  <span class="muted small" id="pvCap">🎬 our feed — exactly what apps get as the camera</span>
+                </div>
+                <div class="cam-cell">
+                  <img id="androidScreen" alt="Android screen" />
+                  <span class="muted small">📱 Android screen (live) — open a camera view to check bars/video/black</span>
+                </div>
+              </div>
+              <div class="feed-controls">
+                <button class="btn" id="openCamBtn">📷 Open Android camera</button>
+                <span class="muted small" id="openCamMsg"></span>
+              </div>
+              <pre class="cam-logs" id="camLogs">camera logs appear here…</pre>
             </div>
           </div>
 

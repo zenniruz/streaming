@@ -199,6 +199,19 @@ function attachDevicePreview(res) {
   return devicefeed.attachPreview(res);
 }
 
+// Verification panel: Android screen shot, camera launcher, filtered log tail.
+function deviceScreenPng() {
+  return devicefeed.screenPngAsync();
+}
+
+function openDeviceCamera() {
+  return devicefeed.openDeviceCamera();
+}
+
+function cameraLogTail() {
+  return devicefeed.cameraLogTail();
+}
+
 module.exports = {
   ensureDirs,
   getStatus,
@@ -211,5 +224,8 @@ module.exports = {
   startDeviceVoiceFeed,
   stopDeviceVoiceFeed,
   attachDevicePreview,
+  deviceScreenPng,
+  openDeviceCamera,
+  cameraLogTail,
   MEDIA_DIR,
 };

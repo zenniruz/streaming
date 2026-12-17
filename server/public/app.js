@@ -188,20 +188,57 @@ function renderMedia(st) {
   $('#deviceFeedBtn').disabled = devOn ? true : !(st.videos.length && st.ffmpeg);
   $('#feedStopBtn').disabled = !(feedOn || devOn);
   const vs = $('#videoStatus');
-  // live virtual-camera preview under the Feed button (starts with the feed)
+  // verification panel: our feed preview + live Android screen + log tail
   const pvWrap = $('#camPreviewWrap');
   const pvImg = $('#camPreview');
-  pvImg.onerror = () => { pvImg.dataset.on = ''; };
+  const scrImg = $('#androidScreen');
+  const logsEl = $('#camLogs');
+  pvImg.onerror = () => {
+    pvImg.dataset.on = '';
+    $('#pvCap').textContent = '⚠ preview stream failed — restart streaming-app on the latest commit';
+  };
+  pvImg.onload = () => { $('#pvCap').textContent = '🎬 our feed — exactly what apps get as the camera'; };
   if (devOn) {
     pvWrap.hidden = false;
     if (pvImg.dataset.on !== '1') {
       pvImg.dataset.on = '1';
       pvImg.src = '/api/media/device/preview?t=' + Date.now();
     }
+    if (!window.__pvPoll) {
+      window.__pvPoll = setInterval(() => {
+        if (scrImg.dataset.busy === '1') return;
+        scrImg.dataset.busy = '1';
+        scrImg.onload = () => { scrImg.dataset.busy = ''; };
+        scrImg.onerror = () => { scrImg.dataset.busy = ''; };
+        scrImg.src = '/api/media/device/screen?t=' + Date.now();
+      }, 600);
+      window.__logPoll = setInterval(async () => {
+        try {
+          const r = await jget('/api/media/device/logs');
+          if (r && r.lines) logsEl.textContent = r.lines.join('\n') || '(no camera-related lines yet)';
+        } catch { /* server busy */ }
+      }, 2500);
+      $('#openCamBtn').onclick = async () => {
+        $('#openCamMsg').textContent = 'opening…';
+        try {
+          const r = await jpost('/api/media/device/camera/open', {});
+          $('#openCamMsg').textContent = (r.ok ? '✓ ' : '✗ ') + (r.message || '');
+        } catch (e) {
+          $('#openCamMsg').textContent = '✗ ' + (e && e.message || e);
+        }
+      };
+    }
   } else if (pvImg.dataset.on === '1') {
     pvImg.dataset.on = '';
     pvImg.removeAttribute('src');
     pvWrap.hidden = true;
+  }
+  if (!devOn && window.__pvPoll) {
+    clearInterval(window.__pvPoll);
+    clearInterval(window.__logPoll);
+    window.__pvPoll = null;
+    window.__logPoll = null;
+    scrImg.removeAttribute('src');
   }
   if (devOn) {
     const l = st.device.camera.last;
