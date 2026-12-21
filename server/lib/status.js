@@ -49,7 +49,8 @@ function getJson(pathname, timeoutMs = 4000) {
 }
 
 let cachedDevice = null; // { id, udid, model } once resolved
-let lastApps = null; // cached app list { pkg: {name, system} } let lastAppList = null;
+let lastApps = null; // cached app list { pkg: {name, system} }
+let lastAppList = null; // ordered [{pkg,label}] for the Load-any-app cards
 let lastAppsAt = 0;
 
 async function resolveDevice(force = false) {
