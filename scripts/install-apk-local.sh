@@ -53,6 +53,7 @@ if [ "${#parts[@]}" -eq 1 ]; then
   "$ADB" -s "$SERIAL" install -r -g -i com.android.vending "${parts[0]}" >"$out" 2>&1
   inst_ok=$?
   if [ "$inst_ok" -ne 0 ] && ! grep -qE 'INSTALL_FAILED_|Failure \[' "$out"; then
+    echo "note: adb rejected the installer spoof (-i) — installing without it" >&2
     "$ADB" -s "$SERIAL" install -r -g "${parts[0]}" >"$out" 2>&1
     inst_ok=$?
   fi
@@ -60,6 +61,7 @@ else
   "$ADB" -s "$SERIAL" install-multiple -r -g -i com.android.vending "${parts[@]}" >"$out" 2>&1
   inst_ok=$?
   if [ "$inst_ok" -ne 0 ] && ! grep -qE 'INSTALL_FAILED_|Failure \[' "$out"; then
+    echo "note: adb rejected the installer spoof (-i) — installing without it" >&2
     "$ADB" -s "$SERIAL" install-multiple -r -g "${parts[@]}" >"$out" 2>&1
     inst_ok=$?
   fi
