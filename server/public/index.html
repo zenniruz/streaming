@@ -28,6 +28,13 @@
     </header>
 
     <main class="container">
+      <div class="loadapp-bar">
+        <button class="btn" id="loadAppBtn">➕ Load new app</button>
+        <input type="file" id="loadAppFile" accept=".apk,.xapk" hidden />
+        <span class="muted small">upload an Android <b>.apk</b> / <b>.xapk</b> — it installs into the container and its card appears below</span>
+        <span class="muted small" id="loadAppMsg"></span>
+      </div>
+
       <section class="cards" id="cards" aria-label="Apps">
         <!-- cards are rendered by app.js -->
       </section>

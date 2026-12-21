@@ -51,6 +51,8 @@ function fmtTime(sec) {
 
 /* ---------- icons ---------- */
 const ICONS = {
+  textplus: `<svg viewBox="0 0 24 24"><path d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-9l-5 4v-4H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm3 5v2h10V8H7zm0 4v2h7v-2H7z"/></svg>`,
+  custom: `<svg viewBox="0 0 24 24"><path d="M12 2 2 7v10l10 5 10-5V7l-10-5zm0 2.2 6.5 3.25L12 10.7 5.5 7.45 12 4.2zM4 9.1l7 3.5v6.8l-7-3.5V9.1zm9 10.8v-6.8l7-3.5v6.8l-7 3.5z"/></svg>`,
   whatsapp: `<svg viewBox="0 0 24 24"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2 22l5.25-1.38a9.9 9.9 0 0 0 4.79 1.22h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2zm0 18.15c-1.48 0-2.93-.4-4.2-1.15l-.3-.18-3.12.82.83-3.04-.2-.31a8.21 8.21 0 0 1-1.26-4.38c0-4.54 3.7-8.23 8.25-8.23 2.2 0 4.27.86 5.83 2.41a8.19 8.19 0 0 1 2.41 5.83c0 4.54-3.7 8.23-8.24 8.23zm4.52-6.16c-.25-.12-1.47-.72-1.69-.81-.23-.08-.39-.12-.56.13-.16.24-.64.8-.79.97-.14.16-.29.18-.54.06-.25-.13-1.05-.39-1.99-1.23-.74-.66-1.23-1.47-1.38-1.72-.14-.25-.01-.38.11-.5.11-.11.25-.29.37-.43.13-.14.17-.24.25-.4.08-.16.04-.31-.02-.43-.06-.12-.56-1.34-.76-1.84-.2-.48-.4-.42-.56-.43h-.48c-.16 0-.43.06-.65.31-.22.25-.86.84-.86 2.05s.88 2.38 1 2.54c.12.16 1.73 2.64 4.19 3.7.59.26 1.04.41 1.4.52.59.19 1.12.16 1.55.1.47-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.15-1.18-.06-.1-.23-.16-.48-.28z"/></svg>`,
   telegram: `<svg viewBox="0 0 24 24"><path d="M21.94 4.3c.86-.34 1.6.5 1.4 1.37l-3.05 14.4c-.25 1.1-1.1 1.37-2.2.85l-5.9-4.35-2.85 2.75c-.31.31-.58.58-1.2.58l.42-6.05L18.5 6.4c.47-.42-.1-.66-.72-.24L7.1 13.1l-5.85-1.83c-1.13-.35-1.15-1.13.24-1.67l19.3-7.42c.95-.35 1.78.21 1.15 2.12z" transform="translate(1.2 0)"/></svg>`,
   zangi: `<svg viewBox="0 0 24 24"><path d="M12 1 3.5 4.6v6.2c0 5.3 3.6 10.2 8.5 11.5 4.9-1.3 8.5-6.2 8.5-11.5V4.6L12 1zm0 5.2a3.3 3.3 0 0 1 3.3 3.3c0 1.4-.8 2.6-2 3.1v1.9c0 .5-.4.9-.9.9h-.8c-.5 0-.9-.4-.9-.9v-1.9a3.3 3.3 0 0 1 1.3-6.4zm0 1.8a1.5 1.5 0 0 0-1.5 1.5c0 .8.7 1.5 1.5 1.5s1.5-.7 1.5-1.5a1.5 1.5 0 0 0-1.5-1.5z"/></svg>`,
@@ -88,6 +90,30 @@ async function loadApps() {
   }
   renderCards();
 }
+
+/* ---------- "Load new app": upload any APK → installs → card appears ---------- */
+$('#loadAppBtn').addEventListener('click', () => $('#loadAppFile').click());
+$('#loadAppFile').addEventListener('change', async () => {
+  const f = $('#loadAppFile').files[0];
+  if (!f) return;
+  $('#loadAppMsg').textContent = `installing ${f.name}… (can take a minute)`;
+  try {
+    const r = await xhrUpload('/api/apps/upload', f);
+    if (r.ok) {
+      $('#loadAppMsg').textContent = `✓ ${f.name} installed`;
+      toast('App installed ✓');
+      await loadApps();
+    } else {
+      $('#loadAppMsg').textContent = '✗ install failed';
+      const tail = (r.output || '').split('\n').filter(Boolean).slice(-3).join(' · ');
+      toast('Install failed: ' + (tail || 'no output'), 8000);
+    }
+  } catch (e) {
+    $('#loadAppMsg').textContent = '✗ ' + (e && e.message || e);
+    toast('Upload failed: ' + (e && e.message || e), 6000);
+  }
+  $('#loadAppFile').value = '';
+});
 
 function renderCards() {
   const host = $('#cards');

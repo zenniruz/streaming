@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Download the three APKs into ./apks/ and install them into redroid.
+# Download catalog APKs into ./apks/ and install them into redroid.
+# Usage: ./scripts/install-apks.sh [name ...]   e.g. ./scripts/install-apks.sh textplus
 # Idempotent: skips apps that are already installed (any candidate package).
 #
 # Hardened after field debugging:
@@ -31,6 +32,8 @@ APPS=(
   "whatsapp|com.whatsapp|https://d.apkpure.com/b/XAPK/com.whatsapp?version=latest,https://www.whatsapp.com/android/current/WhatsApp.apk,https://d.apkpure.com/b/APK/com.whatsapp?version=latest"
   "telegram|org.telegram.messenger,org.telegram.messenger.web|https://telegram.org/dl/android/apk,https://telegram.org/dl/android,https://d.apkpure.com/b/APK/org.telegram.messenger?version=latest"
   "zangi|com.beint.zangi|https://d.apkpure.com/b/XAPK/com.beint.zangi?version=latest,https://d.apkpure.com/b/APK/com.beint.zangi?version=latest,https://zangi.com/download"
+  # textPlus: XAPK first (arm split with libs), plain APK fallback.
+  "textplus|com.gogii.textplus|https://d.apkpure.com/b/XAPK/com.gogii.textplus?version=latest,https://d.apkpure.com/b/APK/com.gogii.textplus?version=latest"
 )
 
 is_zip() { # APK/XAPK/APKS are all zip containers
@@ -197,6 +200,12 @@ echo "Device ABI: ${DEVICE_ABI:-unknown}"
 
 for entry in "${APPS[@]}"; do
   IFS='|' read -r name pkgs urls <<< "$entry"
+  # name filter: ./scripts/install-apks.sh textplus  (no args = all)
+  if [ "$#" -gt 0 ]; then
+    matched=""
+    for want in "$@"; do [ "$want" = "$name" ] && matched=1; done
+    [ -n "$matched" ] || continue
+  fi
   echo
   echo "== $name ($pkgs) =="
 

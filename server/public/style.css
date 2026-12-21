@@ -271,3 +271,10 @@ code { background: var(--panel-2); padding: 1px 5px; border-radius: 6px; font-si
   padding: 11px 16px; font-size: 13.5px; max-width: min(92vw, 480px);
   box-shadow: var(--shadow); text-align: center;
 }
+
+.loadapp-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin: 4px 0 14px;
+}
+.loadapp-bar .btn { white-space: nowrap; }
+.loadapp-bar #loadAppMsg { margin-left: auto; }

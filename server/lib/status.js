@@ -49,7 +49,7 @@ function getJson(pathname, timeoutMs = 4000) {
 }
 
 let cachedDevice = null; // { id, udid, model } once resolved
-let lastApps = null; // cached app list { pkg: {name, system} }
+let lastApps = null; // cached app list { pkg: {name, system} } let lastAppList = null;
 let lastAppsAt = 0;
 
 async function resolveDevice(force = false) {
@@ -74,6 +74,9 @@ async function getInstalledPackages(deviceId) {
   const r = await getJson(`/api/goog/devices/${encodeURIComponent(deviceId)}/apps`, 8000);
   if (r.ok && Array.isArray(r.data)) {
     lastApps = new Set(r.data.map((a) => a.packageName));
+    lastAppList = r.data
+      .map((a) => ({ pkg: a.packageName, label: a.appName || a.name || a.label || '' }))
+      .filter((x) => x.pkg);
     lastAppsAt = now;
     return lastApps;
   }
@@ -109,6 +112,8 @@ async function getStatus() {
       : { reachable: false, deviceId: null, udid: null, model: null },
     apps: appStatus,
     installedPkgs,
+    // every launcher app ws-scrcpy sees — powers "load any app" cards
+    deviceApps: lastAppList || [],
     host: {
       arch: require('os').arch(),
       node: process.version,
@@ -116,4 +121,8 @@ async function getStatus() {
   };
 }
 
-module.exports = { getStatus, resolveDevice };
+function bumpAppsCache() {
+  lastAppsAt = 0; // next getStatus re-queries ws-scrcpy (called after APK install)
+}
+
+module.exports = { getStatus, resolveDevice, bumpAppsCache };

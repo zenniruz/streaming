@@ -9,6 +9,7 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const config = require('./lib/config');
+const { execFile } = require('child_process');
 const apps = require('./lib/apps');
 const status = require('./lib/status');
 const media = require('./lib/media');
@@ -48,21 +49,44 @@ app.get('/api/apps', async (req, res) => {
   try {
     const st = await status.getStatus();
     const deviceId = st.android.deviceId;
-    res.json(
-      apps.map((a) => {
-        // Use the package that is actually installed (Telegram's official
-        // direct APK is the .web variant), falling back to the primary name.
-        const installedPkg = (st.installedPkgs && st.installedPkgs[a.id]) || a.pkg;
-        const installed = st.apps[a.id];
-        return {
-          ...a,
-          installed,
-          installedPkg: installed ? installedPkg : null,
-          streamUrl:
-            deviceId && installed ? `/stream/${encodeURIComponent(deviceId)}/${installedPkg}` : null,
-        };
-      })
-    );
+    const catalog = apps.map((a) => {
+      // Use the package that is actually installed (Telegram's official
+      // direct APK is the .web variant), falling back to the primary name.
+      const installedPkg = (st.installedPkgs && st.installedPkgs[a.id]) || a.pkg;
+      const installed = st.apps[a.id];
+      return {
+        ...a,
+        installed,
+        installedPkg: installed ? installedPkg : null,
+        streamUrl:
+          deviceId && installed ? `/stream/${encodeURIComponent(deviceId)}/${installedPkg}` : null,
+      };
+    });
+    // "Load any app": every OTHER launcher app on the device (uploaded APKs
+    // and script installs outside the catalog) becomes a card too.
+    const known = new Set(apps.flatMap((a) => a.pkgs));
+    const hide = /^(android\.|com\.android\.|com\.motorola\.|com\.sec\.)/;
+    const pretty = (pkg) => {
+      const tail = pkg.split('.').pop() || pkg;
+      return tail.charAt(0).toUpperCase() + tail.slice(1).replace(/[-_]/g, ' ');
+    };
+    const extras = (st.deviceApps || [])
+      .filter((d) => d.pkg && !known.has(d.pkg) && !hide.test(d.pkg))
+      .map((d) => ({
+        id: d.pkg,
+        name: d.label || pretty(d.pkg),
+        pkg: d.pkg,
+        pkgs: [d.pkg],
+        abi: 'installed',
+        color: '#5B8DEF',
+        tagline: 'Custom app',
+        note: d.pkg,
+        icon: 'custom',
+        installed: true,
+        installedPkg: d.pkg,
+        streamUrl: deviceId ? `/stream/${encodeURIComponent(deviceId)}/${d.pkg}` : null,
+      }));
+    res.json([...catalog, ...extras]);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -98,6 +122,41 @@ const voiceUpload = multer({
 });
 
 app.get('/api/media', (req, res) => res.json(media.getStatus()));
+
+// ---- APK upload: "Load new app" ------------------------------------------
+const apkUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => {
+      const dir = path.join(__dirname, '..', 'apks');
+      require('fs').mkdirSync(dir, { recursive: true });
+      cb(null, dir);
+    },
+    filename: (req, file, cb) =>
+      cb(null, `${Date.now()}${path.extname(file.originalname).toLowerCase() || '.apk'}`),
+  }),
+  limits: { fileSize: 512 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const ok = /\.(apk|xapk)$/i.test(file.originalname);
+    cb(ok ? null : new Error('only .apk or .xapk files'), ok);
+  },
+});
+
+app.post('/api/apps/upload', (req, res) => {
+  apkUpload.single('file')(req, res, (err) => {
+    if (err) return res.status(400).json({ error: err.message });
+    if (!req.file) return res.status(400).json({ error: 'no file' });
+    execFile(
+      'bash',
+      [path.join(__dirname, '..', 'scripts', 'install-apk-local.sh'), req.file.path],
+      { timeout: 240000 },
+      (e, stdout, stderr) => {
+        const output = `${stdout || ''}${stderr || ''}`.trim().slice(-4000);
+        if (!e) status.bumpAppsCache();
+        res.json({ ok: !e, output });
+      }
+    );
+  });
+});
 
 app.post('/api/media/video', (req, res) => {
   videoUpload.single('file')(req, res, (err) => {

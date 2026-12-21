@@ -34,6 +34,17 @@ module.exports = [
     icon: 'telegram',
   },
   {
+    id: 'textplus',
+    name: 'TextPlus',
+    pkg: 'com.gogii.textplus',
+    pkgs: ['com.gogii.textplus'],
+    abi: 'arm-only',
+    color: '#7E5BEF',
+    tagline: 'Free US number · texts & calls',
+    note: 'Second US line — XAPK (armeabi-v7a) installed as splits; ARM box runs it natively.',
+    icon: 'textplus',
+  },
+  {
     id: 'zangi',
     name: 'Zangi',
     pkg: 'com.beint.zangi',

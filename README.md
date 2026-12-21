@@ -1,7 +1,8 @@
-# PocketDroid — WhatsApp · Telegram · Zangi, in your browser
+# PocketDroid — WhatsApp · Telegram · Zangi · TextPlus · any APK, in your browser
 
-A personal web app that runs **three real Android apps** (WhatsApp, Telegram,
-Zangi) inside a container on your Ubuntu EC2 box and streams them to any
+A personal web app that runs **real Android apps** — WhatsApp, Telegram,
+Zangi, TextPlus, plus **any APK you upload** with **➕ Load new app** — inside
+a container on your Ubuntu EC2 box and streams them to any
 browser — phone or desktop. Click a card, the app launches on its own Android
 virtual display, and you control it with touch/keyboard as if it were another
 phone.
@@ -23,7 +24,7 @@ phone.
 ┌─────────────────────────────────────────────┐   ┌──────────────────────┐
 │ redroid (privileged container, :5555 loop)  │◄──│ ws-scrcpy (container)│
 │ Android 12 userspace on YOUR host kernel    │adb│ scrcpy v5.0.1 server │
-│ · WhatsApp · Telegram · Zangi               │   │ + browser client     │
+│ · WhatsApp · Telegram · Zangi · TextPlus     │   │ + browser client     │
 │ · NO KVM needed (binder, not virtualization)│   │ (:8000 loop, /stream)│
 └─────────────────────────────────────────────┘   └──────────────────────┘
 ```
@@ -86,7 +87,8 @@ idempotent — re-run it any time.
 
 ## Using the site
 
-- **Home** — three cards (WhatsApp / Telegram / Zangi) + live status pill
+- **Home** — app cards (WhatsApp / Telegram / Zangi / TextPlus **+ every APK
+  you upload via ➕ Load new app**) + live status pill
   (`● Android ready`, `○ booting…`, `● offline`).
 - **Desktop** — the stream opens inside a phone frame; **mobile** — it goes
   fullscreen and sits flush in the viewport (safe-area aware).
@@ -111,6 +113,7 @@ idempotent — re-run it any time.
 | WhatsApp | `com.whatsapp` | arm64 + armeabi + **x86 + x86_64** | ✅ native | ✅ native |
 | Telegram | `org.telegram.messenger` **or** `org.telegram.messenger.web`¹ | arm64 + armeabi + **x86 + x86_64** | ✅ native | ✅ native |
 | Zangi | `com.beint.zangi` | **arm only** | ❌ ABI fail | ✅ native |
+| TextPlus | `com.gogii.textplus` | **arm only** (XAPK split, `armeabi-v7a`) | ❌ ABI fail | ✅ native |
 
 ¹ The official direct download (`telegram.org/dl/android/apk`) currently
 serves the "web" variant with package `org.telegram.messenger.web`. Same app,
@@ -118,7 +121,30 @@ same account — the installer and the launcher accept **both** package names
 automatically.
 
 ```bash
-uname -m     # x86_64 → Zangi won't install.  aarch64 → all three fine.
+uname -m     # x86_64 → Zangi/TextPlus won't install.  aarch64 → all four fine.
+```
+
+### Load any app (APK upload)
+
+The home page has **➕ Load new app** — pick any Android `.apk` / `.xapk`
+(up to 512 MB) and it installs straight into the container
+(`adb install -r -g`; XAPK/split bundles are extracted and installed with
+`install-multiple`, so ARM library splits are included). Runtime permissions
+(camera, mic, contacts) are granted at install time, the card list re-reads
+what's actually on the device, and the app's own card appears next to the
+catalog ones — ready to open like any other.
+
+The upload lands in `apks/` and runs through `scripts/install-apk-local.sh`
+(the same install logic as the catalog installer). Failures show adb's real
+output in the toast — e.g. a signature clash tells you to uninstall the old
+copy first.
+
+### Install catalog apps from the shell
+
+```bash
+./scripts/install-apks.sh              # every missing catalog app (idempotent)
+./scripts/install-apks.sh textplus     # just one — any name from the APPS= list
+./scripts/install-apks.sh zangi telegram
 ```
 
 APKs are downloaded automatically from official sources (with APKPure as
