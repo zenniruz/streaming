@@ -252,7 +252,7 @@ for entry in "${APPS[@]}"; do
   if install_apk_file "$dest" "$pkgs"; then
     if is_installed "$pkgs"; then
       # Best-effort: pre-grant permissions so the first run is smooth
-      local -a gpl=()
+      gpl=()
       IFS=',' read -ra gpl <<< "$pkgs"
       for p in "${gpl[@]}"; do
         for perm in android.permission.CAMERA android.permission.RECORD_AUDIO \
@@ -275,4 +275,4 @@ done
 
 echo
 echo "== Installed packages =="
-"$ADB" -s "$SERIAL" shell pm list packages 2>/dev/null | grep -E 'whatsapp|telegram|zangi|vending' || true
+"$ADB" -s "$SERIAL" shell pm list packages 2>/dev/null | grep -E 'whatsapp|telegram|zangi|textplus|gogii|vending' || true
