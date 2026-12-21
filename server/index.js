@@ -151,7 +151,12 @@ app.post('/api/apps/upload', (req, res) => {
       { timeout: 240000 },
       (e, stdout, stderr) => {
         const output = `${stdout || ''}${stderr || ''}`.trim().slice(-4000);
-        if (!e) status.bumpAppsCache();
+        if (!e) {
+          // the script prints PKG=<pkg> for brand-new installs → card instantly
+          const m = /PKG=([A-Za-z0-9._]+)/.exec(output);
+          status.noteInstalled(m ? m[1] : null);
+          status.bumpAppsCache();
+        }
         res.json({ ok: !e, output });
       }
     );

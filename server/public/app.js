@@ -82,11 +82,15 @@ async function refreshStatus() {
   renderCards();
 }
 
+let appsLoadedOnce = false;
 async function loadApps() {
   try {
     appsCache = await jget('/api/apps');
+    appsLoadedOnce = true;
   } catch {
-    appsCache = [];
+    // Never blank cards that already rendered — retry quietly instead
+    // (fast at first so a fresh install's card shows up right away).
+    setTimeout(loadApps, appsLoadedOnce ? 6000 : 2500);
   }
   renderCards();
 }
@@ -103,6 +107,7 @@ $('#loadAppFile').addEventListener('change', async () => {
       $('#loadAppMsg').textContent = `✓ ${f.name} installed`;
       toast('App installed ✓');
       await loadApps();
+      refreshStatus(); // badges/pill reflect the install without a refresh
     } else {
       $('#loadAppMsg').textContent = '✗ install failed';
       const tail = (r.output || '').split('\n').filter(Boolean).slice(-3).join(' · ');

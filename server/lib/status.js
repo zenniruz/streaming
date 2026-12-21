@@ -52,6 +52,18 @@ let cachedDevice = null; // { id, udid, model } once resolved
 let lastApps = null; // cached app list { pkg: {name, system} }
 let lastAppList = null; // ordered [{pkg,label}] for the Load-any-app cards
 let lastAppsAt = 0;
+const freshInstalled = new Set(); // pkgs OUR installer just confirmed (instant cards)
+
+// Called by POST /api/apps/upload with the PKG= line the install script
+// prints: the card flips to "installed" right away instead of waiting for
+// ws-scrcpy to re-scan (and survives ws-scrcpy's own cache being stale).
+function noteInstalled(pkg) {
+  lastAppsAt = 0; // next getStatus re-queries ws-scrcpy
+  if (!pkg || freshInstalled.has(pkg)) return;
+  freshInstalled.add(pkg);
+  if (!Array.isArray(lastAppList)) lastAppList = [];
+  if (!lastAppList.some((x) => x.pkg === pkg)) lastAppList.unshift({ pkg, label: '' });
+}
 
 async function resolveDevice(force = false) {
   if (cachedDevice && !force) return cachedDevice;
@@ -78,6 +90,10 @@ async function getInstalledPackages(deviceId) {
     lastAppList = r.data
       .map((a) => ({ pkg: a.packageName, label: a.appName || a.name || a.label || '' }))
       .filter((x) => x.pkg);
+    // keep cards for packages we installed before ws-scrcpy caught up
+    for (const p of freshInstalled) {
+      if (!lastAppList.some((x) => x.pkg === p)) lastAppList.unshift({ pkg: p, label: '' });
+    }
     lastAppsAt = now;
     return lastApps;
   }
@@ -95,12 +111,15 @@ async function getStatus() {
   for (const app of apps) {
     const candidates = app.pkgs || [app.pkg];
     if (!installed) {
-      appStatus[app.id] = null; // unknown (device unreachable)
-      installedPkgs[app.id] = null;
+      // device list unknown — but a pkg our installer just confirmed counts
+      const fresh = candidates.find((p) => freshInstalled.has(p)) || null;
+      appStatus[app.id] = fresh ? true : null; // null = unknown (device unreachable)
+      installedPkgs[app.id] = fresh || null;
       continue;
     }
-    // accept any candidate package (e.g. Telegram's .web variant)
-    const found = candidates.find((p) => installed.has(p)) || null;
+    // accept any candidate package (e.g. Telegram's .web variant), and any
+    // package our own installer confirmed this session (instant card)
+    const found = candidates.find((p) => installed.has(p) || freshInstalled.has(p)) || null;
     appStatus[app.id] = !!found;
     installedPkgs[app.id] = found;
   }
@@ -126,4 +145,4 @@ function bumpAppsCache() {
   lastAppsAt = 0; // next getStatus re-queries ws-scrcpy (called after APK install)
 }
 
-module.exports = { getStatus, resolveDevice, bumpAppsCache };
+module.exports = { getStatus, resolveDevice, bumpAppsCache, noteInstalled };

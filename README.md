@@ -128,11 +128,14 @@ uname -m     # x86_64 → Zangi/TextPlus won't install.  aarch64 → all four fi
 
 The home page has **➕ Load new app** — pick any Android `.apk` / `.xapk`
 (up to 512 MB) and it installs straight into the container
-(`adb install -r -g`; XAPK/split bundles are extracted and installed with
-`install-multiple`, so ARM library splits are included). Runtime permissions
-(camera, mic, contacts) are granted at install time, the card list re-reads
-what's actually on the device, and the app's own card appears next to the
-catalog ones — ready to open like any other.
+(`adb install -r -g -i com.android.vending`; XAPK/split bundles are
+extracted and installed with `install-multiple`, so ARM library splits are
+included). Runtime permissions (camera, mic, contacts) are granted at
+install time. The install is recorded with the Play Store as its installer —
+that's the install source sideload-checking apps (e.g. TextPlus's "Check
+that Google Play is enabled…") look at. The card list updates the moment the
+install finishes: the new app's own box appears next to the catalog ones,
+ready to open like any other.
 
 The upload lands in `apks/` and runs through `scripts/install-apk-local.sh`
 (the same install logic as the catalog installer). Failures show adb's real

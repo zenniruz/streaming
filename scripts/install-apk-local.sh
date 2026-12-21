@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # Install ONE local APK/XAPK into redroid — the web UI's "Load new app" path.
 # Mirrors install_apk_file() in install-apks.sh:
-#   - plain .apk            → adb install -r -g
-#   - XAPK / split bundle   → extract every nested .apk → install-multiple -r -g
+#   - plain .apk            → adb install -r -g [-i com.android.vending]
+#   - XAPK / split bundle   → extract every nested .apk → install-multiple -r -g [...]
 #   - -g grants runtime permissions at install time (camera/mic/contacts ready)
+#   - -i records Play Store as the installer (sideload checks like TextPlus's
+#     "Check that Google Play is enabled" read the install source); if this
+#     adb/pm rejects -i we fall back to a plain install (never on real
+#     failures — those say INSTALL_FAILED_/Failure [)
+# On success prints PKG=<pkg> when the upload added a brand-new package, so
+# the web UI can show its card immediately.
 # Uploads that fail report adb's real error — no silent retries against a
 # signature clash (uninstall the old copy first, then re-upload).
 set -uo pipefail
@@ -34,14 +40,36 @@ if [ "${#parts[@]}" -eq 0 ]; then
   rm -rf "$tmp"; tmp="$(mktemp -d)"
 fi
 
+# Snapshot 3rd-party packages so a BRAND-NEW app can be reported as
+# PKG=<pkg> — the server turns that into an instant card without waiting
+# for ws-scrcpy to re-scan (updates of existing apps keep their old card).
+pkgs_before="$("$ADB" -s "$SERIAL" shell pm list packages -3 2>/dev/null | tr -d '\r' | sort -u)"
+
+# -i records Play Store as the installer (sideload checks read install
+# source). Fallback to a plain install ONLY when the failure isn't a real
+# pm result (no INSTALL_FAILED_/Failure [) — signature clashes never retry.
+inst_ok=1
 if [ "${#parts[@]}" -eq 1 ]; then
-  "$ADB" -s "$SERIAL" install -r -g "${parts[0]}" >"$out" 2>&1
+  "$ADB" -s "$SERIAL" install -r -g -i com.android.vending "${parts[0]}" >"$out" 2>&1
+  inst_ok=$?
+  if [ "$inst_ok" -ne 0 ] && ! grep -qE 'INSTALL_FAILED_|Failure \[' "$out"; then
+    "$ADB" -s "$SERIAL" install -r -g "${parts[0]}" >"$out" 2>&1
+    inst_ok=$?
+  fi
 else
-  "$ADB" -s "$SERIAL" install-multiple -r -g "${parts[@]}" >"$out" 2>&1
+  "$ADB" -s "$SERIAL" install-multiple -r -g -i com.android.vending "${parts[@]}" >"$out" 2>&1
+  inst_ok=$?
+  if [ "$inst_ok" -ne 0 ] && ! grep -qE 'INSTALL_FAILED_|Failure \[' "$out"; then
+    "$ADB" -s "$SERIAL" install-multiple -r -g "${parts[@]}" >"$out" 2>&1
+    inst_ok=$?
+  fi
 fi
 
-if [ $? -eq 0 ]; then
+if [ "$inst_ok" -eq 0 ]; then
+  pkgs_after="$("$ADB" -s "$SERIAL" shell pm list packages -3 2>/dev/null | tr -d '\r' | sort -u)"
+  newpkg="$(comm -13 <(printf '%s\n' "$pkgs_before") <(printf '%s\n' "$pkgs_after") | sed -n 's/^package://p' | head -1)"
   echo "installed$([ "${#parts[@]}" -gt 1 ] && echo " (${#parts[@]} splits)"): $(tail -n1 "$out")"
+  [ -n "$newpkg" ] && echo "PKG=$newpkg"
   exit 0
 fi
 
